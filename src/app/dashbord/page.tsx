@@ -54,6 +54,7 @@ import {
   Search,
   SlidersHorizontal,
   Folder,
+  FolderOpen,
   FolderPlus,
   ArrowUpDown,
   Monitor,
@@ -62,6 +63,7 @@ import {
   GitFork,
   Brain,
   FileText,
+  RotateCcw,
 } from "lucide-react";
 import MarkdownRenderer from "@/components/MarkdownRenderer";
 import AgentTimeline from "@/components/agent/AgentTimeline";
@@ -76,6 +78,7 @@ import SettingsView, {
   SettingsSectionId,
   playHarpyCompletionSound,
 } from "@/components/dashboard/SettingsView";
+import ModelBrandIcon, { resolveModelBrand } from "@/components/dashboard/ModelBrandIcon";
 import { AgentRunData, FileChangeRecord, AgentEvent, PlanSpecification } from "@/lib/agent/events";
 
 interface AttachedDocItem {
@@ -241,14 +244,82 @@ export default function DashboardPage() {
   const [showNewProjectInput, setShowNewProjectInput] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [projectSortAsc, setProjectSortAsc] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [cloneModalOpen, setCloneModalOpen] = useState(false);
+  const [cloneUrlInput, setCloneUrlInput] = useState("");
+  const [isCloningProject, setIsCloningProject] = useState(false);
+  const [cloneError, setCloneError] = useState<string | null>(null);
+  const projectMenuRef = useRef<HTMLDivElement>(null);
+  const projectFolderInputRef = useRef<HTMLInputElement>(null);
   const sidebarSearchRef = useRef<HTMLInputElement>(null);
   const [activeBranch, setActiveBranch] = useState("main");
   const [gitBranches, setGitBranches] = useState<string[]>(["main"]);
   const [worktreeMode, setWorktreeMode] = useState<"Worktree" | "Sandbox">("Worktree");
   const [deviceTarget, setDeviceTarget] = useState<"This device" | "Cloud">("This device");
   const [isModelMenuOpen, setIsModelMenuOpen] = useState(false);
+  const [isRailModelMenuOpen, setIsRailModelMenuOpen] = useState(false);
+  const [isRailModelHovered, setIsRailModelHovered] = useState(false);
   const [isAccessMenuOpen, setIsAccessMenuOpen] = useState(false);
   const [activeComposerMenu, setActiveComposerMenu] = useState<"workspace" | "worktree" | "branch" | "device" | null>(null);
+
+  const WEEKLY_TOKEN_QUOTA = 250000;
+  const getNextWeeklyResetTs = () => {
+    const now = new Date();
+    const day = now.getDay(); // 0 Sun .. 6 Sat
+    const daysUntilMon = (8 - day) % 7 || 7;
+    const nextMon = new Date(now);
+    nextMon.setDate(now.getDate() + daysUntilMon);
+    nextMon.setHours(0, 0, 0, 0);
+    return nextMon.getTime();
+  };
+
+  const [weeklyTokensUsed, setWeeklyTokensUsed] = useState(0);
+  const [weeklyResetAt, setWeeklyResetAt] = useState<number>(() => getNextWeeklyResetTs());
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("harpy_usage_tracker");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.resetAt === "number" && Date.now() < parsed.resetAt) {
+          setWeeklyTokensUsed(Number(parsed.tokensUsed || 0));
+          setWeeklyResetAt(parsed.resetAt);
+          return;
+        }
+      }
+      const nextReset = getNextWeeklyResetTs();
+      localStorage.setItem("harpy_usage_tracker", JSON.stringify({ tokensUsed: 0, resetAt: nextReset }));
+      setWeeklyResetAt(nextReset);
+    } catch { }
+  }, []);
+
+  const recordTokenUsage = (inputChars: number, outputChars: number) => {
+    const addedTokens = Math.max(120, Math.ceil((inputChars + outputChars) / 4));
+    setWeeklyTokensUsed((prev) => {
+      const now = Date.now();
+      const activeReset = now < weeklyResetAt ? weeklyResetAt : getNextWeeklyResetTs();
+      const base = now < weeklyResetAt ? prev : 0;
+      const nextTotal = base + addedTokens;
+      if (activeReset !== weeklyResetAt) setWeeklyResetAt(activeReset);
+      try {
+        localStorage.setItem(
+          "harpy_usage_tracker",
+          JSON.stringify({ tokensUsed: nextTotal, resetAt: activeReset })
+        );
+      } catch { }
+      return nextTotal;
+    });
+  };
+
+  const formatResetCountdown = (resetTs: number) => {
+    const diffMs = Math.max(0, resetTs - Date.now());
+    const totalHours = Math.floor(diffMs / (1000 * 60 * 60));
+    const days = Math.floor(totalHours / 24);
+    const hours = totalHours % 24;
+    if (days > 0) return `${days}d ${hours}h`;
+    const mins = Math.max(1, Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60)));
+    return `${hours}h ${mins}m`;
+  };
 
   const navigateView = (nextView: "home" | "workspaces" | "plugins" | "git") => {
     setActiveView(nextView);
@@ -288,7 +359,7 @@ export default function DashboardPage() {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -336,7 +407,7 @@ export default function DashboardPage() {
       const eff = resolveEffectiveTheme(merged.themePreference);
       setTheme(eff);
       applyTheme(eff);
-    } catch {}
+    } catch { }
   }, []);
 
   const updateHarpySettings = (patch: Partial<HarpyAppSettings>) => {
@@ -349,7 +420,7 @@ export default function DashboardPage() {
       };
       try {
         localStorage.setItem("harpy_settings", JSON.stringify(next));
-      } catch {}
+      } catch { }
       applyTypographyCssVars(next);
       return next;
     });
@@ -374,7 +445,7 @@ export default function DashboardPage() {
     applyTheme(eff);
     try {
       localStorage.setItem("harpy_theme", eff);
-    } catch {}
+    } catch { }
   };
   const [attachedFiles, setAttachedFiles] = useState<AttachedDocItem[]>([]);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -402,7 +473,7 @@ export default function DashboardPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'abort', sessionId: currentSessionId }),
       });
-    } catch {}
+    } catch { }
     setIsExecuting(false);
   };
 
@@ -452,6 +523,7 @@ export default function DashboardPage() {
         setSidebarOpen(false);
       }
       // Purge any legacy mock/dummy sessions and load only authentic user conversations
+      let restoredSessions: ChatSession[] = [];
       const savedSessionsRaw = localStorage.getItem("harpy_chat_sessions");
       if (savedSessionsRaw) {
         const parsed = JSON.parse(savedSessionsRaw);
@@ -475,6 +547,7 @@ export default function DashboardPage() {
               )
           );
           if (validSessions.length > 0) {
+            restoredSessions = validSessions;
             setSessions(validSessions);
             setCurrentSessionId(validSessions[0].id);
             localStorage.setItem("harpy_chat_sessions", JSON.stringify(validSessions));
@@ -500,9 +573,16 @@ export default function DashboardPage() {
                 Object.fromEntries(parsedProjects.map((p: UserProject) => [p.id, true]))
               );
             }
+            const savedActiveProj = localStorage.getItem("harpy_active_project_id");
+            const firstSessionProj = restoredSessions[0]?.projectId;
+            if (savedActiveProj && parsedProjects.some((p: UserProject) => p.id === savedActiveProj)) {
+              setActiveProjectId(savedActiveProj);
+            } else if (firstSessionProj && parsedProjects.some((p: UserProject) => p.id === firstSessionProj)) {
+              setActiveProjectId(firstSessionProj);
+            }
           }
         }
-      } catch {}
+      } catch { }
 
       const savedKey = localStorage.getItem("harpy_user_api_key") || "";
       let savedModelId = localStorage.getItem("harpy_user_model_id") || "";
@@ -519,7 +599,7 @@ export default function DashboardPage() {
           try {
             localStorage.setItem("harpy_user_model_id", savedModelId);
             localStorage.setItem("harpy_user_model_name", savedModelName);
-          } catch {}
+          } catch { }
         }
 
         setSelectedModelId(savedModelId);
@@ -536,7 +616,7 @@ export default function DashboardPage() {
               setCustomModels(data.models);
             }
           })
-          .catch(() => {});
+          .catch(() => { });
       } else {
         // No custom key -> Default to Groq key in .env with GPT-OSS 120B
         const defaultModelId = savedModelId && savedModelId !== "llama-3.3-70b-versatile"
@@ -560,7 +640,7 @@ export default function DashboardPage() {
               setCustomModels(data.models);
             }
           })
-          .catch(() => {});
+          .catch(() => { });
       }
 
       // Helper to build rich operator profile from Supabase user
@@ -601,7 +681,7 @@ export default function DashboardPage() {
       return () => {
         authListener?.subscription.unsubscribe();
       };
-    } catch {}
+    } catch { }
   }, []);
 
   // Global Keyboard Shortcuts (respects harpySettings.keyboardShortcutsEnabled)
@@ -657,7 +737,7 @@ export default function DashboardPage() {
         setAuthUser((prev) => (prev ? { ...prev, fullName: newDisplayName.trim() } : null));
         setProfileModalOpen(false);
       }
-    } catch {}
+    } catch { }
     setIsSavingProfile(false);
   };
 
@@ -669,6 +749,9 @@ export default function DashboardPage() {
       }
       if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
         setProfileMenuOpen(false);
+      }
+      if (projectMenuRef.current && !projectMenuRef.current.contains(e.target as Node)) {
+        setProjectMenuOpen(false);
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
@@ -720,7 +803,7 @@ export default function DashboardPage() {
         localStorage.setItem("harpy_user_api_key", clean);
         localStorage.setItem("harpy_user_model_id", initialModel.id);
         localStorage.setItem("harpy_user_model_name", initialModel.name);
-      } catch {}
+      } catch { }
     } catch {
       setKeyError("Network error while validating API key.");
     }
@@ -736,7 +819,7 @@ export default function DashboardPage() {
       localStorage.removeItem("harpy_user_api_key");
       localStorage.setItem("harpy_user_model_id", "openai/gpt-oss-120b");
       localStorage.setItem("harpy_user_model_name", "GPT-OSS 120B");
-    } catch {}
+    } catch { }
 
     setSelectedModelId("openai/gpt-oss-120b");
     setSelectedModelName("GPT-OSS 120B");
@@ -754,7 +837,7 @@ export default function DashboardPage() {
           setCustomModels(data.models);
         }
       }
-    } catch {}
+    } catch { }
     setIsValidatingKey(false);
   };
 
@@ -764,7 +847,7 @@ export default function DashboardPage() {
     try {
       localStorage.setItem("harpy_user_model_id", modelId);
       localStorage.setItem("harpy_user_model_name", modelName);
-    } catch {}
+    } catch { }
   };
 
   const handleTextareaInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -784,13 +867,24 @@ export default function DashboardPage() {
       } else {
         localStorage.setItem("harpy_chat_sessions", JSON.stringify(saveable));
       }
-    } catch {}
+    } catch { }
   };
 
   const persistProjects = (next: UserProject[]) => {
     try {
       localStorage.setItem("harpy_projects", JSON.stringify(next));
-    } catch {}
+    } catch { }
+  };
+
+  const selectProject = (projId: string | null) => {
+    setActiveProjectId(projId);
+    try {
+      if (projId) {
+        localStorage.setItem("harpy_active_project_id", projId);
+      } else {
+        localStorage.removeItem("harpy_active_project_id");
+      }
+    } catch { }
   };
 
   const handleCreateProject = (nameInput?: string) => {
@@ -807,7 +901,7 @@ export default function DashboardPage() {
       persistProjects(next);
       return next;
     });
-    setActiveProjectId(newProj.id);
+    selectProject(newProj.id);
     setExpandedProjectIds((prev) => ({ ...prev, [newProj.id]: true }));
     setNewProjectName("");
     setShowNewProjectInput(false);
@@ -828,8 +922,155 @@ export default function DashboardPage() {
       return next;
     });
     if (activeProjectId === projId) {
-      setActiveProjectId(null);
+      selectProject(null);
     }
+  };
+
+  const moveSessionToProject = (sessionId: string, targetProjId?: string) => {
+    setSessions((prev) => {
+      const next = prev.map((s) =>
+        s.id === sessionId ? { ...s, projectId: targetProjId } : s
+      );
+      persistSessions(next);
+      return next;
+    });
+    if (targetProjId) {
+      selectProject(targetProjId);
+      setExpandedProjectIds((prev) => ({ ...prev, [targetProjId]: true }));
+    }
+    setActiveMenuSessionId(null);
+  };
+
+  const createProjectWithImportedFiles = (
+    projName: string,
+    branch: string,
+    importedFiles: Array<{ path: string; content: string; lines: number }>,
+    sourceLabel: string
+  ) => {
+    const cleanName = projName.trim() || "Imported Project";
+    const newProj: UserProject = {
+      id: `proj-${Date.now()}`,
+      name: cleanName,
+      branch: branch || activeBranch || "main",
+      createdAt: new Date().toISOString(),
+    };
+
+    const timestampNow = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const fileChanges: FileChangeRecord[] = importedFiles.map((f) => ({
+      path: f.path,
+      action: "created" as const,
+      addedLines: f.lines,
+      removedLines: 0,
+      oldContent: "",
+      newContent: f.content,
+      timestamp: timestampNow,
+    }));
+
+    const initSession: ChatSession = {
+      id: `session-${Date.now()}`,
+      title: `${sourceLabel}: ${cleanName}`,
+      timestamp: timestampNow,
+      isWorkspace: true,
+      projectId: newProj.id,
+      branch: newProj.branch,
+      worktreeMode,
+      messages: [
+        {
+          id: `harpy-import-${Date.now()}`,
+          sender: "harpy",
+          timestamp: timestampNow,
+          text: `Loaded **${cleanName}** (${fileChanges.length} files). Ask anything or instruct Harpy to build or modify files in this project.`,
+          isAgent: true,
+          agentRun: {
+            sessionId: `session-${Date.now()}`,
+            workspacePath: `projects/${cleanName}`,
+            status: "completed",
+            plan: [],
+            events: [],
+            filesChanged: fileChanges,
+            finalMessage: `Loaded **${cleanName}** (${fileChanges.length} source files indexed from ${sourceLabel.toLowerCase()}).`,
+          },
+        },
+      ],
+    };
+
+    setProjects((prev) => {
+      const next = [newProj, ...prev];
+      persistProjects(next);
+      return next;
+    });
+    setSessions((prev) => {
+      const next = [initSession, ...prev];
+      persistSessions(next);
+      return next;
+    });
+    selectProject(newProj.id);
+    setExpandedProjectIds((prev) => ({ ...prev, [newProj.id]: true }));
+    setCurrentSessionId(initSession.id);
+    if (branch) setActiveBranch(branch);
+    navigateView("home");
+    setShareToast(`Opened project "${cleanName}" (${fileChanges.length} files)`);
+    setTimeout(() => setShareToast(null), 2800);
+  };
+
+  const handleSystemFolderSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const list = e.target.files;
+    if (!list || list.length === 0) return;
+    const filesArr = Array.from(list);
+    const firstRel = (filesArr[0] as File & { webkitRelativePath?: string }).webkitRelativePath || filesArr[0].name;
+    const rootFolderName = firstRel.includes("/") ? firstRel.split("/")[0] : "Local Project";
+
+    const skipDirs = ["node_modules/", ".git/", ".next/", "dist/", "build/", "__pycache__/", ".venv/"];
+    const binaryExts = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".woff", ".woff2", ".mp4"];
+
+    const imported: Array<{ path: string; content: string; lines: number }> = [];
+    for (const file of filesArr) {
+      if (imported.length >= 60) break;
+      const relRaw = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+      const rel = relRaw.startsWith(`${rootFolderName}/`) ? relRaw.slice(rootFolderName.length + 1) : relRaw;
+      if (!rel || skipDirs.some((d) => rel.includes(d) || rel.startsWith(d))) continue;
+      if (binaryExts.some((ext) => file.name.toLowerCase().endsWith(ext))) continue;
+      if (file.size > 120 * 1024) continue;
+      try {
+        const text = await file.text();
+        if (text.includes("\0")) continue;
+        imported.push({ path: rel, content: text, lines: text.split("\n").length });
+      } catch {}
+    }
+
+    e.target.value = "";
+    createProjectWithImportedFiles(rootFolderName, activeBranch || "main", imported, "Opened Folder");
+  };
+
+  const handleCloneProjectFromUrl = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const cleanUrl = cloneUrlInput.trim();
+    if (!cleanUrl) return;
+    setIsCloningProject(true);
+    setCloneError(null);
+    try {
+      const res = await fetch("/api/project/clone", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: cleanUrl }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        setCloneError(data?.error || "Failed to clone repository.");
+      } else {
+        createProjectWithImportedFiles(
+          data.projectName || "Cloned Repository",
+          data.branch || "main",
+          Array.isArray(data.files) ? data.files : [],
+          "Cloned Repo"
+        );
+        setCloneModalOpen(false);
+        setCloneUrlInput("");
+      }
+    } catch {
+      setCloneError("Network error while cloning repository.");
+    }
+    setIsCloningProject(false);
   };
 
   const handleCreateWorkspace = (opts?: {
@@ -970,7 +1211,14 @@ export default function DashboardPage() {
       if (exists) {
         next = prev.map((s) =>
           s.id === currentSessionId
-            ? { ...s, title: newTitle, messages: updatedMessages, branch: s.branch || activeBranch, worktreeMode: s.worktreeMode || worktreeMode }
+            ? {
+              ...s,
+              title: newTitle,
+              messages: updatedMessages,
+              projectId: s.projectId || (isFirst ? activeProjectId || undefined : undefined),
+              branch: s.branch || activeBranch,
+              worktreeMode: s.worktreeMode || worktreeMode,
+            }
             : s
         );
       } else {
@@ -1186,6 +1434,7 @@ export default function DashboardPage() {
                 if (event.planSpec) currentRun.planSpec = event.planSpec;
                 if (event.verificationChecks) currentRun.verificationChecks = event.verificationChecks;
                 if (!currentRun.finalMessage) currentRun.finalMessage = event.summary;
+                recordTokenUsage(enrichedUserPrompt.length, (currentRun.finalMessage || "").length + 600);
                 if (harpySettings.notificationSounds) {
                   playHarpyCompletionSound(harpySettings.notificationVolume);
                 }
@@ -1215,11 +1464,11 @@ export default function DashboardPage() {
                     messages: s.messages.map((m) =>
                       m.id === agentMsgId
                         ? {
-                            ...m,
-                            isError: currentRun.status === 'failed',
-                            text: currentRun.finalMessage || (currentRun.status === 'failed' ? currentRun.error || '' : ''),
-                            agentRun: { ...currentRun },
-                          }
+                          ...m,
+                          isError: currentRun.status === 'failed',
+                          text: currentRun.finalMessage || (currentRun.status === 'failed' ? currentRun.error || '' : ''),
+                          agentRun: { ...currentRun },
+                        }
                         : m
                     ),
                   };
@@ -1248,7 +1497,7 @@ export default function DashboardPage() {
             } else if (event.type === 'message_delta') {
               currentRun.finalMessage = (currentRun.finalMessage || '') + event.delta;
             }
-          } catch {}
+          } catch { }
         }
 
         if (currentRun.status === 'running') {
@@ -1266,11 +1515,11 @@ export default function DashboardPage() {
                 messages: s.messages.map((m) =>
                   m.id === agentMsgId
                     ? {
-                        ...m,
-                        isError: currentRun.status === 'failed',
-                        text: currentRun.finalMessage || currentRun.error || '',
-                        agentRun: { ...currentRun },
-                      }
+                      ...m,
+                      isError: currentRun.status === 'failed',
+                      text: currentRun.finalMessage || currentRun.error || '',
+                      agentRun: { ...currentRun },
+                    }
                     : m
                 ),
               };
@@ -1289,11 +1538,11 @@ export default function DashboardPage() {
               messages: s.messages.map((m) =>
                 m.id === agentMsgId
                   ? {
-                      ...m,
-                      isError: true,
-                      text: `Agent Error: ${message}`,
-                      agentRun: m.agentRun ? { ...m.agentRun, status: 'failed' as const, error: message } : undefined,
-                    }
+                    ...m,
+                    isError: true,
+                    text: `Agent Error: ${message}`,
+                    agentRun: m.agentRun ? { ...m.agentRun, status: 'failed' as const, error: message } : undefined,
+                  }
                   : m
               ),
             };
@@ -1350,7 +1599,7 @@ export default function DashboardPage() {
         try {
           localStorage.setItem("harpy_user_model_id", data.model);
           localStorage.setItem("harpy_user_model_name", newName);
-        } catch {}
+        } catch { }
       }
 
       const harpyMsg: Message = {
@@ -1359,6 +1608,8 @@ export default function DashboardPage() {
         text: data.text || "Execution completed successfully.",
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
+
+      recordTokenUsage(enrichedUserPrompt.length, harpyMsg.text.length);
 
       setSessions((prev) => {
         const next = prev.map((s) =>
@@ -1430,12 +1681,12 @@ export default function DashboardPage() {
               prev.map((att) =>
                 att.id === itemId
                   ? {
-                      ...att,
-                      extLabel: data.extLabel || att.extLabel,
-                      extractedText: data.extractedText || "",
-                      charCount: data.charCount || 0,
-                      parsing: false,
-                    }
+                    ...att,
+                    extLabel: data.extLabel || att.extLabel,
+                    extractedText: data.extractedText || "",
+                    charCount: data.charCount || 0,
+                    parsing: false,
+                  }
                   : att
               )
             );
@@ -1448,10 +1699,10 @@ export default function DashboardPage() {
             prev.map((att) =>
               att.id === itemId
                 ? {
-                    ...att,
-                    parsing: false,
-                    error: msg,
-                  }
+                  ...att,
+                  parsing: false,
+                  error: msg,
+                }
                 : att
             )
           );
@@ -1479,14 +1730,14 @@ export default function DashboardPage() {
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
-      } catch {}
+      } catch { }
       recognitionRef.current = null;
     }
 
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       try {
         mediaRecorderRef.current.stop();
-      } catch {}
+      } catch { }
       mediaRecorderRef.current = null;
     }
   };
@@ -1755,7 +2006,7 @@ export default function DashboardPage() {
       setCurrentSessionId(freshId);
       try {
         localStorage.removeItem("harpy_chat_sessions");
-      } catch {}
+      } catch { }
     } else {
       setSessions(remaining);
       if (currentSessionId === id) {
@@ -1769,7 +2020,7 @@ export default function DashboardPage() {
     try {
       localStorage.removeItem("harpy_chat_sessions");
       localStorage.removeItem("harpy_todo_tasks");
-    } catch {}
+    } catch { }
     const freshId = `session-${Date.now()}`;
     setSessions([]);
     setCurrentSessionId(freshId);
@@ -1783,6 +2034,8 @@ export default function DashboardPage() {
       localStorage.removeItem("harpy_chat_sessions");
       localStorage.removeItem("harpy_todo_tasks");
       localStorage.removeItem("harpy_projects");
+      localStorage.removeItem("harpy_active_project_id");
+      localStorage.removeItem("harpy_usage_tracker");
       localStorage.removeItem("harpy_workspace_views");
       localStorage.removeItem("harpy_workspace_display");
       localStorage.removeItem("harpy_settings");
@@ -1790,10 +2043,11 @@ export default function DashboardPage() {
       localStorage.removeItem("harpy_user_model_id");
       localStorage.removeItem("harpy_user_model_name");
       localStorage.removeItem("harpy_theme");
-    } catch {}
+    } catch { }
     setSessions([]);
     setProjects([]);
-    setActiveProjectId(null);
+    selectProject(null);
+    setWeeklyTokensUsed(0);
     setCurrentSessionId(`session-${Date.now()}`);
     setReviewingDiffFile(null);
     setHarpySettings(DEFAULT_HARPY_SETTINGS);
@@ -1973,11 +2227,10 @@ export default function DashboardPage() {
                           setActiveComposerMenu(null);
                           navigateView("home");
                         }}
-                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
-                          ws.id === currentSessionId
-                            ? "bg-[#282420] text-[#ECEAE6]"
-                            : "text-[#A8A199] hover:bg-[#221F1C] hover:text-[#ECEAE6]"
-                        }`}
+                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${ws.id === currentSessionId
+                          ? "bg-[#282420] text-[#ECEAE6]"
+                          : "text-[#A8A199] hover:bg-[#221F1C] hover:text-[#ECEAE6]"
+                          }`}
                       >
                         <span className="truncate">{ws.title}</span>
                         {ws.id === currentSessionId && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
@@ -2040,11 +2293,10 @@ export default function DashboardPage() {
                       });
                       setActiveComposerMenu(null);
                     }}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
-                      worktreeMode === mode
-                        ? "bg-[#282420] text-[#ECEAE6]"
-                        : "text-[#A8A199] hover:bg-[#221F1C] hover:text-[#ECEAE6]"
-                    }`}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${worktreeMode === mode
+                      ? "bg-[#282420] text-[#ECEAE6]"
+                      : "text-[#A8A199] hover:bg-[#221F1C] hover:text-[#ECEAE6]"
+                      }`}
                   >
                     <span>{mode}</span>
                     {worktreeMode === mode && <Check className="w-3.5 h-3.5 text-emerald-400" />}
@@ -2085,11 +2337,10 @@ export default function DashboardPage() {
                         });
                         setActiveComposerMenu(null);
                       }}
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-mono transition-colors ${
-                        activeBranch === br
-                          ? "bg-[#282420] text-[#ECEAE6]"
-                          : "text-[#A8A199] hover:bg-[#221F1C] hover:text-[#ECEAE6]"
-                      }`}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-mono transition-colors ${activeBranch === br
+                        ? "bg-[#282420] text-[#ECEAE6]"
+                        : "text-[#A8A199] hover:bg-[#221F1C] hover:text-[#ECEAE6]"
+                        }`}
                     >
                       <span className="truncate">{br}</span>
                       {activeBranch === br && <Check className="w-3.5 h-3.5 text-emerald-400" />}
@@ -2135,11 +2386,10 @@ export default function DashboardPage() {
                     setDeviceTarget(target);
                     setActiveComposerMenu(null);
                   }}
-                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
-                    deviceTarget === target
-                      ? "bg-[#282420] text-[#ECEAE6]"
-                      : "text-[#A8A199] hover:bg-[#221F1C] hover:text-[#ECEAE6]"
-                  }`}
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${deviceTarget === target
+                    ? "bg-[#282420] text-[#ECEAE6]"
+                    : "text-[#A8A199] hover:bg-[#221F1C] hover:text-[#ECEAE6]"
+                    }`}
                 >
                   <span>{target}</span>
                   {deviceTarget === target && <Check className="w-3.5 h-3.5 text-emerald-400" />}
@@ -2164,17 +2414,14 @@ export default function DashboardPage() {
             void processUploadedFiles(e.dataTransfer.files);
           }
         }}
-        className={`relative flex flex-col transition-all duration-150 ${
-          inputValue.includes("\n") || attachedFiles.length > 0 ? "rounded-2xl" : "rounded-full"
-        } ${
-          isDraggingFiles
+        className={`relative flex flex-col transition-all duration-150 ${inputValue.includes("\n") || attachedFiles.length > 0 ? "rounded-2xl" : "rounded-full"
+          } ${isDraggingFiles
             ? "ring-2 ring-[#ECEAE6]/40 border-[#575049]"
             : ""
-        } ${
-          isLight
+          } ${isLight
             ? "bg-white border border-slate-300 shadow-sm focus-within:border-slate-400"
             : "bg-[#1D1B18] border border-[#2E2A25] focus-within:border-[#46403A] shadow-lg"
-        }`}
+          }`}
       >
         {/* Attached Document Cards Inside Composer Top */}
         {attachedFiles.length > 0 && (
@@ -2182,31 +2429,28 @@ export default function DashboardPage() {
             {attachedFiles.map((file) => (
               <div
                 key={file.id}
-                className={`relative flex items-center gap-3 pl-2.5 pr-7 py-2 rounded-xl border max-w-[235px] ${
-                  isLight
-                    ? "bg-slate-100 border-slate-200 text-slate-900"
-                    : "bg-[#24211E] border-[#322D28] text-[#ECEAE6]"
-                }`}
+                className={`relative flex items-center gap-3 pl-2.5 pr-7 py-2 rounded-xl border max-w-[235px] ${isLight
+                  ? "bg-slate-100 border-slate-200 text-slate-900"
+                  : "bg-[#24211E] border-[#322D28] text-[#ECEAE6]"
+                  }`}
               >
                 <div
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
-                    isLight
-                      ? "bg-white border-slate-200 text-slate-600"
-                      : "bg-[#2E2A26] border-[#3A3530] text-[#A8A199]"
-                  }`}
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${isLight
+                    ? "bg-white border-slate-200 text-slate-600"
+                    : "bg-[#2E2A26] border-[#3A3530] text-[#A8A199]"
+                    }`}
                 >
                   <FileText className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-medium truncate">{file.name}</div>
                   <div
-                    className={`text-[11px] font-mono uppercase ${
-                      file.error
-                        ? "text-rose-400"
-                        : isLight
-                          ? "text-slate-500"
-                          : "text-[#78726B]"
-                    }`}
+                    className={`text-[11px] font-mono uppercase ${file.error
+                      ? "text-rose-400"
+                      : isLight
+                        ? "text-slate-500"
+                        : "text-[#78726B]"
+                      }`}
                   >
                     {file.parsing ? "Reading..." : file.error ? "Error" : file.extLabel}
                   </div>
@@ -2226,120 +2470,115 @@ export default function DashboardPage() {
         )}
 
         <div className="flex items-center gap-2 px-2.5 py-2">
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.csv,.json,.ts,.tsx,.js,.jsx,.py,.html,.css,.xml,.yaml,.yml,.sql,.log,image/*"
-          onChange={handleFileUpload}
-          className="hidden"
-          id="harpy-file-upload"
-        />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-            isLight
-              ? "bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900"
-              : "bg-[#2A2622] text-[#A8A199] hover:bg-[#342F2A] hover:text-[#ECEAE6]"
-          }`}
-          title="Attach PDF or document (+)"
-          aria-label="Upload Attachments"
-        >
-          <Plus className="w-4 h-4 stroke-[2]" />
-        </button>
-
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={inputValue}
-          onChange={handleTextareaInput}
-          onKeyDown={handleKeyDown}
-          placeholder="Do anything in Harpy"
-          className={`flex-1 max-h-40 py-1 px-1.5 bg-transparent text-sm focus:outline-none resize-none font-sans leading-relaxed no-scrollbar ${
-            isLight
-              ? "text-slate-900 placeholder-slate-400"
-              : "text-[#ECEAE6] placeholder-[#78726B]"
-          }`}
-          style={{ overflowY: "hidden", resize: "none", scrollbarWidth: "none", msOverflowStyle: "none" }}
-        />
-
-        {/* Voice Microphone (controlled by Settings -> General -> Dictation) */}
-        {harpySettings.dictationEnabled && (
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.csv,.json,.ts,.tsx,.js,.jsx,.py,.html,.css,.xml,.yaml,.yml,.sql,.log,image/*"
+            onChange={handleFileUpload}
+            className="hidden"
+            id="harpy-file-upload"
+          />
           <button
             type="button"
-            onClick={toggleRecording}
-            className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-              isRecording
+            onClick={() => fileInputRef.current?.click()}
+            className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${isLight
+              ? "bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900"
+              : "bg-[#2A2622] text-[#A8A199] hover:bg-[#342F2A] hover:text-[#ECEAE6]"
+              }`}
+            title="Attach PDF or document (+)"
+            aria-label="Upload Attachments"
+          >
+            <Plus className="w-4 h-4 stroke-[2]" />
+          </button>
+
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={inputValue}
+            onChange={handleTextareaInput}
+            onKeyDown={handleKeyDown}
+            placeholder="Do anything in Harpy"
+            className={`flex-1 max-h-40 py-1 px-1.5 bg-transparent text-sm focus:outline-none resize-none font-sans leading-relaxed no-scrollbar ${isLight
+              ? "text-slate-900 placeholder-slate-400"
+              : "text-[#ECEAE6] placeholder-[#78726B]"
+              }`}
+            style={{ overflowY: "hidden", resize: "none", scrollbarWidth: "none", msOverflowStyle: "none" }}
+          />
+
+          {/* Voice Microphone (controlled by Settings -> General -> Dictation) */}
+          {harpySettings.dictationEnabled && (
+            <button
+              type="button"
+              onClick={toggleRecording}
+              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${isRecording
                 ? "bg-red-500/20 text-red-400 animate-pulse"
                 : isLight
                   ? "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                   : "text-[#9E978F] hover:bg-[#2A2622] hover:text-[#ECEAE6]"
-            }`}
-            title={isRecording ? "Stop recording" : "Voice Input"}
-            aria-label={isRecording ? "Stop voice recording" : "Start voice recording"}
-          >
-            {isRecording ? <MicOff className="w-4 h-4 text-red-400" /> : <Mic className="w-4 h-4" />}
-          </button>
-        )}
+                }`}
+              title={isRecording ? "Stop recording" : "Voice Input"}
+              aria-label={isRecording ? "Stop voice recording" : "Start voice recording"}
+            >
+              {isRecording ? <MicOff className="w-4 h-4 text-red-400" /> : <Mic className="w-4 h-4" />}
+            </button>
+          )}
 
-        {/* Stop or Send */}
-        {isExecuting ? (
-          <button
-            type="button"
-            onClick={handleStopAgent}
-            className="w-8 h-8 rounded-full flex items-center justify-center bg-rose-500/20 text-rose-400 border border-rose-500/40 hover:bg-rose-500/30 transition-colors shrink-0"
-            title="Stop Execution"
-            aria-label="Stop Execution"
-          >
-            <Square className="w-3.5 h-3.5 fill-rose-400" />
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => handleSendMessage()}
-            disabled={(!inputValue.trim() && attachedFiles.length === 0) || attachedFiles.some((f) => f.parsing)}
-            className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-              (inputValue.trim() || attachedFiles.length > 0) && !attachedFiles.some((f) => f.parsing)
+          {/* Stop or Send */}
+          {isExecuting ? (
+            <button
+              type="button"
+              onClick={handleStopAgent}
+              className="w-8 h-8 rounded-full flex items-center justify-center bg-rose-500/20 text-rose-400 border border-rose-500/40 hover:bg-rose-500/30 transition-colors shrink-0"
+              title="Stop Execution"
+              aria-label="Stop Execution"
+            >
+              <Square className="w-3.5 h-3.5 fill-rose-400" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleSendMessage()}
+              disabled={(!inputValue.trim() && attachedFiles.length === 0) || attachedFiles.some((f) => f.parsing)}
+              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${(inputValue.trim() || attachedFiles.length > 0) && !attachedFiles.some((f) => f.parsing)
                 ? isLight
                   ? "bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
                   : "bg-[#ECEAE6] text-[#141210] hover:bg-white cursor-pointer"
                 : isLight
                   ? "bg-slate-100 text-slate-300 cursor-not-allowed"
                   : "bg-[#2A2622] text-[#666059] cursor-not-allowed"
-            }`}
-            title={attachedFiles.some((f) => f.parsing) ? "Reading attached file..." : "Send (Enter)"}
-            aria-label="Send message"
-          >
-            <ArrowUp className="w-4 h-4 stroke-[2.2]" />
-          </button>
-        )}
+                }`}
+              title={attachedFiles.some((f) => f.parsing) ? "Reading attached file..." : "Send (Enter)"}
+              aria-label="Send message"
+            >
+              <ArrowUp className="w-4 h-4 stroke-[2.2]" />
+            </button>
+          )}
 
-        {/* Voice AI Assistant Trigger (controlled by Settings -> General -> Voice AI Assistant) */}
-        {harpySettings.voiceAiEnabled && (
-          <button
-            type="button"
-            onClick={() => {
-              if (!isVoiceAssistantOpen) {
-                setIsVoiceAssistantOpen(true);
-                setIsVoiceAssistantDocked(false);
-              } else {
-                setIsVoiceAssistantDocked(!isVoiceAssistantDocked);
-              }
-            }}
-            className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-              isVoiceAssistantActive
+          {/* Voice AI Assistant Trigger (controlled by Settings -> General -> Voice AI Assistant) */}
+          {harpySettings.voiceAiEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!isVoiceAssistantOpen) {
+                  setIsVoiceAssistantOpen(true);
+                  setIsVoiceAssistantDocked(false);
+                } else {
+                  setIsVoiceAssistantDocked(!isVoiceAssistantDocked);
+                }
+              }}
+              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${isVoiceAssistantActive
                 ? "bg-[#E06D44] text-white animate-pulse"
                 : isLight
                   ? "text-slate-500 hover:bg-slate-100"
                   : "text-[#8E8880] hover:bg-[#2A2622] hover:text-[#ECEAE6]"
-            }`}
-            title="Live Voice Assistant"
-            aria-label="Toggle Voice Assistant"
-          >
-            <Radio className="w-3.5 h-3.5" />
-          </button>
-        )}
+                }`}
+              title="Live Voice Assistant"
+              aria-label="Toggle Voice Assistant"
+            >
+              <Radio className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -2356,9 +2595,8 @@ export default function DashboardPage() {
             className="inline-flex items-center gap-1.5 text-[#C8C2BA] hover:text-[#ECEAE6] transition-colors py-0.5"
           >
             <ChevronsRight
-              className={`w-3.5 h-3.5 ${
-                agentExecutionMode === "plan" ? "text-sky-400" : "text-[#E06D44]"
-              }`}
+              className={`w-3.5 h-3.5 ${agentExecutionMode === "plan" ? "text-sky-400" : "text-[#E06D44]"
+                }`}
             />
             <span className="font-medium">
               {agentExecutionMode === "plan" ? "Plan mode" : "Full access"}
@@ -2368,9 +2606,8 @@ export default function DashboardPage() {
 
           {isAccessMenuOpen && (
             <div
-              className={`absolute left-0 bottom-full mb-2 w-56 rounded-xl border p-1.5 shadow-2xl z-50 space-y-0.5 ${
-                isLight ? "bg-white border-slate-200" : "bg-[#1B1917] border-[#2E2A25]"
-              }`}
+              className={`absolute left-0 bottom-full mb-2 w-56 rounded-xl border p-1.5 shadow-2xl z-50 space-y-0.5 ${isLight ? "bg-white border-slate-200" : "bg-[#1B1917] border-[#2E2A25]"
+                }`}
             >
               <button
                 type="button"
@@ -2379,13 +2616,12 @@ export default function DashboardPage() {
                   setAgentExecutionMode("execute");
                   setIsAccessMenuOpen(false);
                 }}
-                className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between ${
-                  agentExecutionMode === "execute"
-                    ? isLight
-                      ? "bg-slate-100 text-slate-900 font-medium"
-                      : "bg-[#282420] text-[#ECEAE6] font-medium"
-                    : "text-[#9E978F] hover:bg-[#221F1C]"
-                }`}
+                className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between ${agentExecutionMode === "execute"
+                  ? isLight
+                    ? "bg-slate-100 text-slate-900 font-medium"
+                    : "bg-[#282420] text-[#ECEAE6] font-medium"
+                  : "text-[#9E978F] hover:bg-[#221F1C]"
+                  }`}
               >
                 <div>
                   <div>Full access</div>
@@ -2400,13 +2636,12 @@ export default function DashboardPage() {
                   setAgentExecutionMode("plan");
                   setIsAccessMenuOpen(false);
                 }}
-                className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between ${
-                  agentExecutionMode === "plan"
-                    ? isLight
-                      ? "bg-slate-100 text-slate-900 font-medium"
-                      : "bg-[#282420] text-[#ECEAE6] font-medium"
-                    : "text-[#9E978F] hover:bg-[#221F1C]"
-                }`}
+                className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between ${agentExecutionMode === "plan"
+                  ? isLight
+                    ? "bg-slate-100 text-slate-900 font-medium"
+                    : "bg-[#282420] text-[#ECEAE6] font-medium"
+                  : "text-[#9E978F] hover:bg-[#221F1C]"
+                  }`}
               >
                 <div>
                   <div>Plan mode</div>
@@ -2428,7 +2663,12 @@ export default function DashboardPage() {
             }}
             className="inline-flex items-center gap-1.5 text-[#C8C2BA] hover:text-[#ECEAE6] transition-colors py-0.5"
           >
-            <Sparkles className="w-3.5 h-3.5 text-[#E06D44]" />
+            <ModelBrandIcon
+              modelId={selectedModelId}
+              provider={currentEngine?.provider}
+              size={14}
+              isLight={isLight}
+            />
             <span className="font-medium truncate max-w-[180px]">
               {selectedModelName.replace(/ \(Best Model\)|\(Fast\)/g, "") || "Default"}
             </span>
@@ -2437,9 +2677,8 @@ export default function DashboardPage() {
 
           {isModelMenuOpen && (
             <div
-              className={`absolute right-0 bottom-full mb-2 w-64 rounded-xl border p-1.5 shadow-2xl z-50 space-y-0.5 ${
-                isLight ? "bg-white border-slate-200" : "bg-[#1B1917] border-[#2E2A25]"
-              }`}
+              className={`absolute right-0 bottom-full mb-2 w-64 rounded-xl border p-1.5 shadow-2xl z-50 space-y-0.5 ${isLight ? "bg-white border-slate-200" : "bg-[#1B1917] border-[#2E2A25]"
+                }`}
             >
               <div className="max-h-52 overflow-y-auto space-y-0.5">
                 {activeModelsList.map((m) => (
@@ -2450,15 +2689,22 @@ export default function DashboardPage() {
                       handleSelectModel(m.id, m.name);
                       setIsModelMenuOpen(false);
                     }}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-xs flex items-center justify-between ${
-                      selectedModelId === m.id
-                        ? isLight
-                          ? "bg-slate-100 text-slate-900 font-medium"
-                          : "bg-[#282420] text-[#ECEAE6] font-medium"
-                        : "text-[#9E978F] hover:bg-[#221F1C]"
-                    }`}
+                    className={`w-full text-left px-3 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 ${selectedModelId === m.id
+                      ? isLight
+                        ? "bg-slate-100 text-slate-900 font-medium"
+                        : "bg-[#282420] text-[#ECEAE6] font-medium"
+                      : "text-[#9E978F] hover:bg-[#221F1C]"
+                      }`}
                   >
-                    <span className="truncate">{m.name}</span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ModelBrandIcon
+                        modelId={m.id}
+                        provider={currentEngine?.provider}
+                        size={14}
+                        isLight={isLight}
+                      />
+                      <span className="truncate">{m.name}</span>
+                    </div>
                     {selectedModelId === m.id && <Check className="w-3.5 h-3.5 text-[#E06D44] shrink-0" />}
                   </button>
                 ))}
@@ -2486,9 +2732,8 @@ export default function DashboardPage() {
 
   return (
     <div
-      className={`flex flex-col h-screen w-full bg-[#13110F] text-[#ECEAE6] overflow-hidden select-none font-sans relative ${
-        theme === "light" ? "light theme-light" : "dark theme-dark"
-      }`}
+      className={`flex flex-col h-screen w-full bg-[#13110F] text-[#ECEAE6] overflow-hidden select-none font-sans relative ${theme === "light" ? "light theme-light" : "dark theme-dark"
+        }`}
       data-theme={theme}
     >
       {/* Top Window Navigation Chrome (Matches Screenshots 2-5) */}
@@ -2533,11 +2778,10 @@ export default function DashboardPage() {
               setSettingsInitialSection("general");
               setSettingsModalOpen((prev) => !prev);
             }}
-            className={`p-1 rounded-md transition-colors ${
-              settingsModalOpen
-                ? "bg-[#282420] text-[#ECEAE6]"
-                : "text-[#8E8880] hover:text-[#ECEAE6] hover:bg-[#24211E]"
-            }`}
+            className={`p-1 rounded-md transition-colors ${settingsModalOpen
+              ? "bg-[#282420] text-[#ECEAE6]"
+              : "text-[#8E8880] hover:text-[#ECEAE6] hover:bg-[#24211E]"
+              }`}
             title="Settings (⌘,)"
           >
             <SlidersHorizontal className="w-4 h-4" />
@@ -2545,11 +2789,10 @@ export default function DashboardPage() {
           <button
             type="button"
             onClick={() => navigateView("workspaces")}
-            className={`p-1 rounded-md transition-colors ${
-              activeView === "workspaces"
-                ? "bg-[#282420] text-[#ECEAE6]"
-                : "text-[#8E8880] hover:text-[#ECEAE6] hover:bg-[#24211E]"
-            }`}
+            className={`p-1 rounded-md transition-colors ${activeView === "workspaces"
+              ? "bg-[#282420] text-[#ECEAE6]"
+              : "text-[#8E8880] hover:text-[#ECEAE6] hover:bg-[#24211E]"
+              }`}
             title="All Workspaces & History"
           >
             <History className="w-4 h-4" />
@@ -2609,755 +2852,1055 @@ export default function DashboardPage() {
             onResetAllData={handleResetAllData}
           />
         ) : (
-        <>
-        {/* Mobile Backdrop for Sidebar */}
-        {sidebarOpen && (
-          <div
-            onClick={() => setSidebarOpen(false)}
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-30 lg:hidden"
-          />
-        )}
+          <>
+            {/* Mobile Backdrop for Sidebar */}
+            {sidebarOpen && (
+              <div
+                onClick={() => setSidebarOpen(false)}
+                className="fixed inset-0 bg-black/60 backdrop-blur-sm z-30 lg:hidden"
+              />
+            )}
 
-        {/* Far-Left Slim Activity Icon Rail (Matches Screenshots 2-5) */}
-        <nav className="w-12 border-r border-[#25221E] bg-[#161412] flex flex-col items-center justify-between py-2.5 shrink-0 z-30">
-          <div className="flex flex-col items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => navigateView("home")}
-              className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
-                activeView === "home"
-                  ? "bg-[#282420] text-[#ECEAE6]"
-                  : "text-[#78726B] hover:text-[#ECEAE6] hover:bg-[#221F1C]"
-              }`}
-              title="Home"
-            >
-              <Home className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateView("workspaces")}
-              className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
-                activeView === "workspaces"
-                  ? "bg-[#282420] text-[#ECEAE6]"
-                  : "text-[#78726B] hover:text-[#ECEAE6] hover:bg-[#221F1C]"
-              }`}
-              title="Workspaces"
-            >
-              <Layers className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateView("plugins")}
-              className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
-                activeView === "plugins"
-                  ? "bg-[#282420] text-[#ECEAE6]"
-                  : "text-[#78726B] hover:text-[#ECEAE6] hover:bg-[#221F1C]"
-              }`}
-              title="Plugins & Skills"
-            >
-              <LayoutGrid className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateView("git")}
-              className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
-                activeView === "git"
-                  ? "bg-[#282420] text-[#ECEAE6]"
-                  : "text-[#78726B] hover:text-[#ECEAE6] hover:bg-[#221F1C]"
-              }`}
-              title="Version Control & GitHub"
-            >
-              <GitPullRequest className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="flex flex-col items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setSettingsInitialSection("account");
-                setSettingsModalOpen(true);
-              }}
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#78726B] hover:text-[#ECEAE6] hover:bg-[#221F1C] transition-colors"
-              title="Settings & API Keys (⌘,)"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-
-            {authUser ? (
-              <div className="relative" ref={profileMenuRef}>
+            {/* Far-Left Slim Activity Icon Rail (Matches Screenshots 2-5) */}
+            <nav className="w-12 border-r border-[#25221E] bg-[#161412] flex flex-col items-center justify-between py-2.5 shrink-0 z-30">
+              <div className="flex flex-col items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setProfileMenuOpen(!profileMenuOpen)}
-                  className="w-7 h-7 rounded-full border border-[#332E29] bg-[#24211E] flex items-center justify-center text-[11px] font-semibold text-[#ECEAE6] overflow-hidden hover:border-[#5C564F] transition-colors"
-                  title={authUser.fullName}
+                  onClick={() => navigateView("home")}
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${activeView === "home"
+                    ? "bg-[#282420] text-[#ECEAE6]"
+                    : "text-[#78726B] hover:text-[#ECEAE6] hover:bg-[#221F1C]"
+                    }`}
+                  title="Home"
                 >
-                  {authUser.avatarUrl ? (
-                    <img src={authUser.avatarUrl} alt={authUser.fullName} className="w-full h-full object-cover" />
-                  ) : (
-                    authUser.fullName.charAt(0).toUpperCase()
-                  )}
+                  <Home className="w-4 h-4" />
                 </button>
 
-                <AnimatePresence>
-                  {profileMenuOpen && (
-                    <motion.div
-                      initial={{ opacity: 0, x: -6, scale: 0.96 }}
-                      animate={{ opacity: 1, x: 0, scale: 1 }}
-                      exit={{ opacity: 0, x: -6, scale: 0.96 }}
-                      className="absolute left-full bottom-0 ml-2 w-56 z-50 rounded-xl bg-[#1B1917] border border-[#2E2A25] p-1.5 shadow-2xl space-y-1"
-                    >
-                      <div className="px-3 py-2 border-b border-[#272420]">
-                        <p className="text-xs font-semibold text-[#ECEAE6] truncate">{authUser.fullName}</p>
-                        <p className="text-[11px] text-[#8E8880] font-mono truncate">{authUser.email}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileMenuOpen(false);
-                          setProfileModalOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs text-[#D8D3CC] hover:bg-[#262320] text-left"
-                      >
-                        <User className="w-3.5 h-3.5" />
-                        <span>Profile</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileMenuOpen(false);
-                          handleSignOut();
-                        }}
-                        className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs text-rose-400 hover:bg-rose-500/10 text-left"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        <span>Sign Out</span>
-                      </button>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            ) : (
-              <Link
-                href="/started"
-                className="w-7 h-7 rounded-full border border-[#332E29] bg-[#24211E] flex items-center justify-center text-[#9E978F] hover:text-[#ECEAE6]"
-                title="Sign In"
-              >
-                <User className="w-3.5 h-3.5" />
-              </Link>
-            )}
-          </div>
-        </nav>
-
-        {/* Secondary Sidebar: New Workspace, Search, Sessions, Projects (Matches Screenshots 2-5) */}
-        <aside
-          className={`fixed lg:relative inset-y-0 left-12 lg:left-0 flex flex-col border-r border-[#25221E] bg-[#181614] transition-all duration-200 ease-in-out z-40 lg:z-20 flex-shrink-0 ${
-            sidebarOpen
-              ? "w-60 max-w-[80vw] translate-x-0"
-              : "w-0 border-r-0 -translate-x-full lg:translate-x-0 pointer-events-none opacity-0"
-          } overflow-hidden`}
-        >
-          {/* New Workspace + Search */}
-          <div className="p-2.5 space-y-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                handleNewChat();
-                navigateView("home");
-              }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#24211E] hover:bg-[#2C2824] border border-[#302B26] text-xs font-medium text-[#ECEAE6] transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5 text-[#A8A199]" />
-              <span>New Workspace</span>
-            </button>
-
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#78726B] absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                ref={sidebarSearchRef}
-                type="text"
-                value={sidebarSearch}
-                onChange={(e) => setSidebarSearch(e.target.value)}
-                placeholder="Search"
-                className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-transparent hover:bg-[#1E1B18] focus:bg-[#1E1B18] text-xs text-[#ECEAE6] placeholder-[#78726B] focus:outline-none transition-colors"
-              />
-            </div>
-          </div>
-
-          {/* SESSIONS + PROJECTS List */}
-          <div className="flex-1 overflow-y-auto px-2.5 py-1 space-y-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {(() => {
-              const renderSessionRow = (s: ChatSession) => {
-                const isActive = s.id === currentSessionId && activeView === "home";
-                const isMenuOpen = activeMenuSessionId === s.id;
-                const isEditing = editingSessionId === s.id;
-
-                return (
-                  <div
-                    key={s.id}
-                    onClick={() => {
-                      if (!isEditing) {
-                        setCurrentSessionId(s.id);
-                        if (s.projectId) setActiveProjectId(s.projectId);
-                        navigateView("home");
-                        if (typeof window !== "undefined" && window.innerWidth < 1024) {
-                          setSidebarOpen(false);
-                        }
-                      }
-                    }}
-                    tabIndex={0}
-                    className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-lg cursor-pointer transition-colors ${
-                      isActive
-                        ? "bg-[#262320] text-[#ECEAE6]"
-                        : "text-[#9E978F] hover:bg-[#1F1C19] hover:text-[#ECEAE6]"
+                <button
+                  type="button"
+                  onClick={() => navigateView("workspaces")}
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${activeView === "workspaces"
+                    ? "bg-[#282420] text-[#ECEAE6]"
+                    : "text-[#78726B] hover:text-[#ECEAE6] hover:bg-[#221F1C]"
                     }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0 pr-1 flex-1">
-                      {s.isPinned ? (
-                        <Pin className="w-3 h-3 shrink-0 text-[#E06D44]" />
-                      ) : (
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isActive ? "bg-[#ECEAE6]" : "bg-[#666059]"
-                          }`}
-                        />
-                      )}
+                  title="Workspaces"
+                >
+                  <Layers className="w-4 h-4" />
+                </button>
 
-                      {isEditing ? (
-                        <div
-                          className="flex items-center gap-1 flex-1 min-w-0"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <input
-                            type="text"
-                            autoFocus
-                            value={editingTitle}
-                            onChange={(e) => setEditingTitle(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") saveRenameSession(s.id);
-                              if (e.key === "Escape") setEditingSessionId(null);
-                            }}
-                            className="bg-[#13110F] border border-[#3C3732] rounded px-1.5 py-0.5 text-xs text-[#ECEAE6] w-full focus:outline-none"
+                <button
+                  type="button"
+                  onClick={() => navigateView("plugins")}
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${activeView === "plugins"
+                    ? "bg-[#282420] text-[#ECEAE6]"
+                    : "text-[#78726B] hover:text-[#ECEAE6] hover:bg-[#221F1C]"
+                    }`}
+                  title="Plugins & Skills"
+                >
+                  <LayoutGrid className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => navigateView("git")}
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${activeView === "git"
+                    ? "bg-[#282420] text-[#ECEAE6]"
+                    : "text-[#78726B] hover:text-[#ECEAE6] hover:bg-[#221F1C]"
+                    }`}
+                  title="Version Control & GitHub"
+                >
+                  <GitPullRequest className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-col items-center gap-2.5">
+                {/* Real-time Active Model Brand Ring + Usage Card Above Settings */}
+                {(() => {
+                  const activeBrand = resolveModelBrand(selectedModelId, currentEngine?.provider);
+                  const computedUsedPct = Math.min(
+                    100,
+                    Math.round((weeklyTokensUsed / WEEKLY_TOKEN_QUOTA) * 100)
+                  );
+                  const usageColor =
+                    computedUsedPct >= 85
+                      ? "#EF4444"
+                      : computedUsedPct >= 60
+                        ? "#F59E0B"
+                        : activeBrand.ringColor;
+                  const ringOffset = isExecuting
+                    ? "20"
+                    : String(94.2 * (1 - Math.max(computedUsedPct, 6) / 100));
+                  const shortModelLabel =
+                    selectedModelName.replace(/ \(Best Model\)|\(Fast\)/g, "") || activeBrand.label;
+                  const tierLabel = isCustomKey ? "PRO" : "FREE";
+                  const showCard = isRailModelMenuOpen || isRailModelHovered;
+
+                  return (
+                    <div
+                      className="relative"
+                      onMouseEnter={() => setIsRailModelHovered(true)}
+                      onMouseLeave={() => setIsRailModelHovered(false)}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setIsRailModelMenuOpen((prev) => !prev)}
+                        className="relative w-9 h-9 rounded-full flex items-center justify-center hover:bg-[#221F1C] transition-colors group"
+                        title={`${shortModelLabel} · ${computedUsedPct}% Weekly Usage`}
+                        aria-label="Active AI Model & Usage"
+                      >
+                        <svg className="absolute inset-0 w-9 h-9 -rotate-90 pointer-events-none" viewBox="0 0 36 36">
+                          <circle
+                            cx="18"
+                            cy="18"
+                            r="15"
+                            fill="none"
+                            stroke="#2B2723"
+                            strokeWidth="2.4"
                           />
-                          <button
-                            type="button"
-                            onClick={() => saveRenameSession(s.id)}
-                            className="p-0.5 text-emerald-400"
-                          >
-                            <Check className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingSessionId(null)}
-                            className="p-0.5 text-[#8E8880]"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
+                          <circle
+                            cx="18"
+                            cy="18"
+                            r="15"
+                            fill="none"
+                            stroke={usageColor}
+                            strokeWidth="2.4"
+                            strokeDasharray="94.2"
+                            strokeDashoffset={ringOffset}
+                            strokeLinecap="round"
+                            className={isExecuting ? "animate-spin origin-center" : "transition-all duration-500"}
+                          />
+                        </svg>
+                        <ModelBrandIcon
+                          modelId={selectedModelId}
+                          provider={currentEngine?.provider}
+                          size={16}
+                          isLight={isLight}
+                        />
+                      </button>
+
+                      {showCard && (
+                        <div
+                          className={`absolute left-full bottom-0 ml-2 w-[275px] rounded-xl border shadow-2xl z-50 overflow-hidden ${isLight ? "bg-white border-slate-200 text-slate-900" : "bg-[#1B1917] border-[#2E2A25] text-[#ECEAE6]"
+                            }`}
+                        >
+                          {/* Model Header Row (Matches Screenshot) */}
+                          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <ModelBrandIcon
+                                modelId={selectedModelId}
+                                provider={currentEngine?.provider}
+                                size={15}
+                                isLight={isLight}
+                              />
+                              <span className="text-xs font-medium truncate">{shortModelLabel}</span>
+                            </div>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono uppercase tracking-wider shrink-0 ${isLight ? "bg-slate-100 text-slate-600" : "bg-[#282420] text-[#9E978F]"
+                                }`}
+                            >
+                              {tierLabel}
+                            </span>
+                          </div>
+
+                          {/* Weekly Usage Meter Row (Matches Screenshot) */}
+                          <div className="px-3.5 py-2.5 border-t border-[#25221E] flex items-center justify-between gap-2.5 text-xs">
+                            <span className="text-[#8E8880]">Weekly</span>
+                            <div className="flex items-center gap-2 flex-1 min-w-0">
+                              <div className="h-1.5 flex-1 rounded-full bg-[#2A2622] overflow-hidden">
+                                <div
+                                  className="h-full rounded-full transition-all duration-500"
+                                  style={{
+                                    width: `${Math.max(computedUsedPct, weeklyTokensUsed > 0 ? 4 : 0)}%`,
+                                    backgroundColor: usageColor,
+                                  }}
+                                />
+                              </div>
+                              <span className="font-mono text-[11px] text-[#ECEAE6] tabular-nums">
+                                {computedUsedPct}%
+                              </span>
+                            </div>
+                            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-[#8E8880] shrink-0">
+                              <RotateCcw className="w-3 h-3" />
+                              <span>{formatResetCountdown(weeklyResetAt)}</span>
+                            </span>
+                          </div>
+
+                          {/* Expanded Model Switcher when clicked */}
+                          {isRailModelMenuOpen && (
+                            <div className="border-t border-[#25221E] p-1.5 space-y-0.5 bg-[#161412]">
+                              <div className="max-h-44 overflow-y-auto space-y-0.5">
+                                {activeModelsList.map((m) => (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => {
+                                      handleSelectModel(m.id, m.name);
+                                      setIsRailModelMenuOpen(false);
+                                    }}
+                                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 ${selectedModelId === m.id
+                                      ? "bg-[#282420] text-[#ECEAE6] font-medium"
+                                      : "text-[#9E978F] hover:bg-[#221F1C] hover:text-[#ECEAE6]"
+                                      }`}
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <ModelBrandIcon
+                                        modelId={m.id}
+                                        provider={currentEngine?.provider}
+                                        size={13}
+                                        isLight={isLight}
+                                      />
+                                      <span className="truncate">{m.name}</span>
+                                    </div>
+                                    {selectedModelId === m.id && <Check className="w-3.5 h-3.5 text-[#E06D44] shrink-0" />}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="pt-1 mt-1 border-t border-[#25221E]">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsRailModelMenuOpen(false);
+                                    setIsRailModelHovered(false);
+                                    setSettingsInitialSection("usage");
+                                    setSettingsModalOpen(true);
+                                  }}
+                                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] text-[#9E978F] hover:text-[#ECEAE6] hover:bg-[#221F1C] flex items-center gap-1.5"
+                                >
+                                  <Key className="w-3 h-3" />
+                                  <span>Usage Details &amp; API Keys...</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
-                      ) : (
-                        <span className="text-xs truncate">{s.title}</span>
                       )}
                     </div>
+                  );
+                })()}
 
-                    {!isEditing && (
-                      <div className="flex items-center gap-0.5 shrink-0 relative">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setActiveMenuSessionId(isMenuOpen ? null : s.id);
-                          }}
-                          className={`p-1 rounded transition-colors ${
-                            isMenuOpen
-                              ? "opacity-100 text-[#ECEAE6] bg-[#302B26]"
-                              : "opacity-0 group-hover:opacity-100 text-[#8E8880] hover:text-[#ECEAE6]"
-                          }`}
-                          title="More options"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsRailModelMenuOpen(false);
+                    setSettingsInitialSection("account");
+                    setSettingsModalOpen(true);
+                  }}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[#78726B] hover:text-[#ECEAE6] hover:bg-[#221F1C] transition-colors"
+                  title="Settings & API Keys (⌘,)"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+
+                {authUser ? (
+                  <div className="relative" ref={profileMenuRef}>
+                    <button
+                      type="button"
+                      onClick={() => setProfileMenuOpen(!profileMenuOpen)}
+                      className="w-7 h-7 rounded-full border border-[#332E29] bg-[#24211E] flex items-center justify-center text-[11px] font-semibold text-[#ECEAE6] overflow-hidden hover:border-[#5C564F] transition-colors"
+                      title={authUser.fullName}
+                    >
+                      {authUser.avatarUrl ? (
+                        <img src={authUser.avatarUrl} alt={authUser.fullName} className="w-full h-full object-cover" />
+                      ) : (
+                        authUser.fullName.charAt(0).toUpperCase()
+                      )}
+                    </button>
+
+                    <AnimatePresence>
+                      {profileMenuOpen && (
+                        <motion.div
+                          initial={{ opacity: 0, x: -6, scale: 0.96 }}
+                          animate={{ opacity: 1, x: 0, scale: 1 }}
+                          exit={{ opacity: 0, x: -6, scale: 0.96 }}
+                          className="absolute left-full bottom-0 ml-2 w-56 z-50 rounded-xl bg-[#1B1917] border border-[#2E2A25] p-1.5 shadow-2xl space-y-1"
                         >
-                          <MoreHorizontal className="w-3.5 h-3.5" />
-                        </button>
-
-                        {isMenuOpen && (
-                          <div
-                            ref={menuRef}
-                            onClick={(e) => e.stopPropagation()}
-                            className="absolute right-0 top-6 z-50 min-w-[165px] rounded-xl bg-[#1B1917] border border-[#2E2A25] p-1 shadow-2xl space-y-0.5"
+                          <div className="px-3 py-2 border-b border-[#272420]">
+                            <p className="text-xs font-semibold text-[#ECEAE6] truncate">{authUser.fullName}</p>
+                            <p className="text-[11px] text-[#8E8880] font-mono truncate">{authUser.email}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileMenuOpen(false);
+                              setProfileModalOpen(true);
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs text-[#D8D3CC] hover:bg-[#262320] text-left"
                           >
+                            <User className="w-3.5 h-3.5" />
+                            <span>Profile</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileMenuOpen(false);
+                              handleSignOut();
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs text-rose-400 hover:bg-rose-500/10 text-left"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>Sign Out</span>
+                          </button>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                ) : (
+                  <Link
+                    href="/started"
+                    className="w-7 h-7 rounded-full border border-[#332E29] bg-[#24211E] flex items-center justify-center text-[#9E978F] hover:text-[#ECEAE6]"
+                    title="Sign In"
+                  >
+                    <User className="w-3.5 h-3.5" />
+                  </Link>
+                )}
+              </div>
+            </nav>
+
+            {/* Secondary Sidebar: New Workspace, Search, Sessions, Projects (Matches Screenshots 2-5) */}
+            <aside
+              className={`fixed lg:relative inset-y-0 left-12 lg:left-0 flex flex-col border-r border-[#25221E] bg-[#181614] transition-all duration-200 ease-in-out z-40 lg:z-20 flex-shrink-0 ${sidebarOpen
+                ? "w-60 max-w-[80vw] translate-x-0"
+                : "w-0 border-r-0 -translate-x-full lg:translate-x-0 pointer-events-none opacity-0"
+                } overflow-hidden`}
+            >
+              {/* New Workspace + Search */}
+              <div className="p-2.5 space-y-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleNewChat();
+                    navigateView("home");
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#24211E] hover:bg-[#2C2824] border border-[#302B26] text-xs font-medium text-[#ECEAE6] transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#A8A199]" />
+                  <span>New Session</span>
+                </button>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#78726B] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    ref={sidebarSearchRef}
+                    type="text"
+                    value={sidebarSearch}
+                    onChange={(e) => setSidebarSearch(e.target.value)}
+                    placeholder="Search"
+                    className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-transparent hover:bg-[#1E1B18] focus:bg-[#1E1B18] text-xs text-[#ECEAE6] placeholder-[#78726B] focus:outline-none transition-colors"
+                  />
+                </div>
+              </div>
+
+              {/* SESSIONS + PROJECTS List */}
+              <div className="flex-1 overflow-y-auto px-2.5 py-1 space-y-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                {(() => {
+                  const renderSessionRow = (s: ChatSession) => {
+                    const isActive = s.id === currentSessionId && activeView === "home";
+                    const isMenuOpen = activeMenuSessionId === s.id;
+                    const isEditing = editingSessionId === s.id;
+
+                    return (
+                      <div
+                        key={s.id}
+                        onClick={() => {
+                          if (!isEditing) {
+                            setCurrentSessionId(s.id);
+                            selectProject(s.projectId || null);
+                            navigateView("home");
+                            if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                              setSidebarOpen(false);
+                            }
+                          }
+                        }}
+                        tabIndex={0}
+                        className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-lg cursor-pointer transition-colors ${isActive
+                          ? "bg-[#262320] text-[#ECEAE6]"
+                          : "text-[#9E978F] hover:bg-[#1F1C19] hover:text-[#ECEAE6]"
+                          }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0 pr-1 flex-1">
+                          {s.isPinned ? (
+                            <Pin className="w-3 h-3 shrink-0 text-[#E06D44]" />
+                          ) : (
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? "bg-[#ECEAE6]" : "bg-[#666059]"
+                                }`}
+                            />
+                          )}
+
+                          {isEditing ? (
+                            <div
+                              className="flex items-center gap-1 flex-1 min-w-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="text"
+                                autoFocus
+                                value={editingTitle}
+                                onChange={(e) => setEditingTitle(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") saveRenameSession(s.id);
+                                  if (e.key === "Escape") setEditingSessionId(null);
+                                }}
+                                className="bg-[#13110F] border border-[#3C3732] rounded px-1.5 py-0.5 text-xs text-[#ECEAE6] w-full focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => saveRenameSession(s.id)}
+                                className="p-0.5 text-emerald-400"
+                              >
+                                <Check className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingSessionId(null)}
+                                className="p-0.5 text-[#8E8880]"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs truncate">{s.title}</span>
+                          )}
+                        </div>
+
+                        {!isEditing && (
+                          <div className="flex items-center gap-0.5 shrink-0 relative">
                             <button
                               type="button"
-                              onClick={(e) => togglePinSession(s.id, e)}
-                              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[#D8D3CC] hover:bg-[#262320]"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setActiveMenuSessionId(isMenuOpen ? null : s.id);
+                              }}
+                              className={`p-1 rounded transition-colors ${isMenuOpen
+                                ? "opacity-100 text-[#ECEAE6] bg-[#302B26]"
+                                : "opacity-0 group-hover:opacity-100 text-[#8E8880] hover:text-[#ECEAE6]"
+                                }`}
+                              title="More options"
                             >
-                              {s.isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
-                              <span>{s.isPinned ? "Unpin" : "Pin"}</span>
+                              <MoreHorizontal className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={(e) => startRenameSession(s, e)}
-                              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[#D8D3CC] hover:bg-[#262320]"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                              <span>Rename</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => shareSession(s, e)}
-                              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[#D8D3CC] hover:bg-[#262320]"
-                            >
-                              <Share2 className="w-3.5 h-3.5" />
-                              <span>Share</span>
-                            </button>
-                            <div className="my-1 border-t border-[#2A2622]" />
-                            <button
-                              type="button"
-                              onClick={(e) => deleteSession(s.id, e)}
-                              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-rose-400 hover:bg-rose-500/10"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Delete</span>
-                            </button>
+
+                            {isMenuOpen && (
+                              <div
+                                ref={menuRef}
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute right-0 top-6 z-50 min-w-[165px] rounded-xl bg-[#1B1917] border border-[#2E2A25] p-1 shadow-2xl space-y-0.5"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={(e) => togglePinSession(s.id, e)}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[#D8D3CC] hover:bg-[#262320]"
+                                >
+                                  {s.isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+                                  <span>{s.isPinned ? "Unpin" : "Pin"}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => startRenameSession(s, e)}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[#D8D3CC] hover:bg-[#262320]"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  <span>Rename</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => shareSession(s, e)}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[#D8D3CC] hover:bg-[#262320]"
+                                >
+                                  <Share2 className="w-3.5 h-3.5" />
+                                  <span>Share</span>
+                                </button>
+                                {projects.length > 0 && (
+                                  <>
+                                    <div className="my-1 border-t border-[#2A2622]" />
+                                    <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#78726B]">
+                                      Move to project
+                                    </div>
+                                    {projects.map((p) => (
+                                      <button
+                                        key={p.id}
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          moveSessionToProject(s.id, p.id);
+                                        }}
+                                        className={`w-full flex items-center justify-between px-2.5 py-1 rounded-lg text-xs ${s.projectId === p.id
+                                          ? "bg-[#262320] text-[#ECEAE6]"
+                                          : "text-[#A8A199] hover:bg-[#221F1C] hover:text-[#ECEAE6]"
+                                          }`}
+                                      >
+                                        <span className="truncate">{p.name}</span>
+                                        {s.projectId === p.id && <Check className="w-3 h-3 text-emerald-400 shrink-0" />}
+                                      </button>
+                                    ))}
+                                    {s.projectId && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          moveSessionToProject(s.id, undefined);
+                                        }}
+                                        className="w-full text-left px-2.5 py-1 rounded-lg text-[11px] text-[#8E8880] hover:bg-[#221F1C] hover:text-[#ECEAE6]"
+                                      >
+                                        Remove from project
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                                <div className="my-1 border-t border-[#2A2622]" />
+                                <button
+                                  type="button"
+                                  onClick={(e) => deleteSession(s.id, e)}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-rose-400 hover:bg-rose-500/10"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Delete</span>
+                                </button>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                );
-              };
+                    );
+                  };
 
-              return (
-                <>
-                  {/* PROJECTS Tree */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between px-1.5 py-1 text-[10px] font-semibold tracking-wider uppercase text-[#78726B]">
-                      <span>Projects</span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => sidebarSearchRef.current?.focus()}
-                          className="hover:text-[#ECEAE6]"
-                          title="Search Projects"
-                        >
-                          <Search className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setProjectSortAsc((prev) => !prev)}
-                          className={`hover:text-[#ECEAE6] ${projectSortAsc ? "text-[#ECEAE6]" : ""}`}
-                          title={projectSortAsc ? "Sorted A-Z (click for recent)" : "Sort A-Z"}
-                        >
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setProjectsExpanded(true);
-                            setShowNewProjectInput((prev) => !prev);
-                          }}
-                          className={`hover:text-[#ECEAE6] ${showNewProjectInput ? "text-[#ECEAE6]" : ""}`}
-                          title="Create New Project"
-                        >
-                          <FolderPlus className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {showNewProjectInput && (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          handleCreateProject();
-                        }}
-                        className="px-1.5 py-1 flex items-center gap-1"
-                      >
-                        <input
-                          type="text"
-                          autoFocus
-                          value={newProjectName}
-                          onChange={(e) => setNewProjectName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Escape") {
-                              setShowNewProjectInput(false);
-                              setNewProjectName("");
-                            }
-                          }}
-                          placeholder="Project name..."
-                          className="flex-1 min-w-0 px-2 py-1 rounded-md bg-[#13110F] border border-[#35302B] text-xs text-[#ECEAE6] placeholder-[#6A645D] focus:outline-none focus:border-[#575049]"
-                        />
-                        <button
-                          type="submit"
-                          disabled={!newProjectName.trim()}
-                          className="px-2 py-1 rounded-md bg-[#ECEAE6] text-[#141210] text-[11px] font-medium hover:bg-white disabled:opacity-40"
-                        >
-                          Add
-                        </button>
-                      </form>
-                    )}
-
-                    {filteredProjects.length === 0 ? (
-                      !showNewProjectInput && (
-                        <button
-                          type="button"
-                          onClick={() => setShowNewProjectInput(true)}
-                          className="w-full flex items-center gap-2 px-2 py-2 rounded-lg text-xs text-[#6A645D] hover:text-[#A8A199] hover:bg-[#1E1B18] transition-colors text-left"
-                        >
-                          <FolderPlus className="w-3.5 h-3.5 shrink-0" />
-                          <span>Create a project</span>
-                        </button>
-                      )
-                    ) : (
-                      projectsExpanded && (
-                        <div className="space-y-1">
-                          {filteredProjects.map((proj) => {
-                            const isProjActive = activeProjectId === proj.id;
-                            const isExpanded = expandedProjectIds[proj.id] !== false;
-                            const projSessions = filteredSidebarSessions.filter((s) => s.projectId === proj.id);
-
-                            return (
-                              <div key={proj.id} className="space-y-0.5">
-                                <div
-                                  onClick={() => {
-                                    setActiveProjectId(proj.id);
-                                    setExpandedProjectIds((prev) => ({
-                                      ...prev,
-                                      [proj.id]: !isExpanded,
-                                    }));
-                                  }}
-                                  className={`group flex items-center justify-between px-1.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
-                                    isProjActive
-                                      ? "bg-[#221F1C] text-[#ECEAE6]"
-                                      : "text-[#D8D3CC] hover:bg-[#1E1B18]"
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                                    <Folder className="w-3.5 h-3.5 text-[#8E8880] shrink-0" />
-                                    <span className="truncate font-medium">{proj.name}</span>
-                                  </div>
-                                  <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleCreateWorkspace({
-                                          projectId: proj.id,
-                                          openImmediately: true,
-                                        });
-                                      }}
-                                      className="p-1 rounded hover:bg-[#2E2A25] text-[#A8A199] hover:text-[#ECEAE6]"
-                                      title={`New workspace in ${proj.name}`}
-                                    >
-                                      <Plus className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => handleDeleteProject(proj.id, e)}
-                                      className="p-1 rounded hover:bg-rose-500/10 text-rose-400/70 hover:text-rose-400"
-                                      title="Delete project"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {isExpanded && projSessions.length > 0 && (
-                                  <div className="space-y-0.5 pl-3">
-                                    {projSessions.map(renderSessionRow)}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )
-                    )}
-
-                    {standaloneSidebarSessions.length > 0 && (
-                      <div className="space-y-0.5 pt-1">{standaloneSidebarSessions.map(renderSessionRow)}</div>
-                    )}
-                  </div>
-                </>
-              );
-            })()}
-          </div>
-        </aside>
-
-        {/* MAIN WORKSPACE STAGE */}
-        <main className="flex-1 flex flex-col min-w-0 h-full bg-[#13110F] relative overflow-hidden">
-          {activeView === "workspaces" ? (
-            <WorkspacesView
-              workspaces={workspaceSummaries}
-              activeWorkspaceId={currentSessionId}
-              projectName={activeProject?.name || "Workspace"}
-              branches={gitBranches}
-              activeBranch={activeBranch}
-              isLight={isLight}
-              onSelectWorkspace={(id) => {
-                setCurrentSessionId(id);
-                const selected = sessions.find((s) => s.id === id);
-                if (selected?.branch) setActiveBranch(selected.branch);
-                if (selected?.worktreeMode) setWorktreeMode(selected.worktreeMode);
-                navigateView("home");
-              }}
-              onCreateWorkspace={(opts) => handleCreateWorkspace(opts)}
-              onDeleteWorkspace={(id) => deleteSession(id)}
-            />
-          ) : activeView === "plugins" ? (
-            <PluginsView
-              isLight={isLight}
-              onRunSkillPrompt={(prompt) => {
-                setInputValue(prompt);
-                navigateView("home");
-              }}
-            />
-          ) : activeView === "git" ? (
-            <VersionControlView
-              isLight={isLight}
-              onBranchLoaded={(br, brList) => {
-                setActiveBranch(br);
-                setGitBranches(brList);
-              }}
-            />
-          ) : (
-            /* HOME: Clean Full-Width Chat Canvas */
-            <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
-              <div className="flex flex-col h-full min-h-0 overflow-hidden w-full">
-                {!currentSession?.messages || currentSession.messages.length === 0 ? (
-                  /* Centered Clean Composer (Matches Screenshots 2 & 6) */
-                  <div className="flex-1 overflow-y-auto px-4 sm:px-6 flex flex-col items-center justify-center">
-                    <div className="w-full max-w-[660px] mx-auto space-y-5">
-                      {renderComposer(true)}
-
-                      {/* Minimal Quick Action Suggestions Below Composer */}
-                      <div className="px-2 pt-1 space-y-2">
-                        {QUICK_ACTIONS.map((item, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => handleSendMessage(item.prompt)}
-                            className="flex items-center gap-2.5 text-[13px] text-[#8E8880] hover:text-[#ECEAE6] transition-colors text-left group"
-                          >
-                            <Lightbulb className="w-3.5 h-3.5 text-[#78726B] group-hover:text-[#ECEAE6] shrink-0" />
-                            <span>{item.title}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  /* Active Session Message Feed + Bottom Composer */
-                  <>
-                    <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                      <div className="max-w-4xl mx-auto w-full space-y-5 pb-4">
-                        {currentSession.messages.map((msg) => {
-                          const isUser = msg.sender === "user";
-                          const isStaleEmptyAgent =
-                            !isUser &&
-                            msg.isAgent &&
-                            msg.agentRun &&
-                            msg.agentRun.status !== "running" &&
-                            !msg.text?.trim() &&
-                            !msg.agentRun.finalMessage?.trim() &&
-                            (msg.agentRun.plan?.length || 0) === 0 &&
-                            (msg.agentRun.events?.length || 0) === 0 &&
-                            (msg.agentRun.filesChanged?.length || 0) === 0;
-                          if (isStaleEmptyAgent) return null;
-                          return (
-                            <motion.div
-                              key={msg.id}
-                              initial={{ opacity: 0, y: 6 }}
-                              animate={{ opacity: 1, y: 0 }}
-                              transition={{ duration: 0.2 }}
-                              className={`flex gap-3 ${isUser ? "justify-end" : "justify-start w-full"}`}
+                  return (
+                    <>
+                      {/* PROJECTS Tree */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between px-1.5 py-1 text-[10px] font-semibold tracking-wider uppercase text-[#78726B]">
+                          <span>Projects</span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => sidebarSearchRef.current?.focus()}
+                              className="hover:text-[#ECEAE6]"
+                              title="Search Projects"
                             >
-                              {!isUser && (
-                                <div className="w-7 h-7 rounded-full border border-[#2E2A25] flex items-center justify-center bg-[#1B1917] flex-shrink-0 mt-1 overflow-hidden p-1">
-                                  <Image
-                                    src={cdn("/images/harpy-logo-light.png")}
-                                    alt="Harpy AI"
-                                    width={18}
-                                    height={18}
-                                    className="w-full h-full object-contain"
-                                  />
+                              <Search className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setProjectSortAsc((prev) => !prev)}
+                              className={`hover:text-[#ECEAE6] ${projectSortAsc ? "text-[#ECEAE6]" : ""}`}
+                              title={projectSortAsc ? "Sorted A-Z (click for recent)" : "Sort A-Z"}
+                            >
+                              <ArrowUpDown className="w-3 h-3" />
+                            </button>
+                            <div className="relative" ref={projectMenuRef}>
+                              <input
+                                ref={projectFolderInputRef}
+                                type="file"
+                                multiple
+                                onChange={handleSystemFolderSelected}
+                                className="hidden"
+                                {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setProjectMenuOpen((prev) => !prev)}
+                                className={`p-0.5 rounded transition-colors hover:text-[#ECEAE6] ${
+                                  projectMenuOpen ? "bg-[#262320] text-[#ECEAE6]" : ""
+                                }`}
+                                title="Add or Open Project"
+                              >
+                                <FolderPlus className="w-3.5 h-3.5" />
+                              </button>
+
+                              {projectMenuOpen && (
+                                <div className="absolute right-0 top-full mt-1.5 w-52 rounded-xl bg-[#1B1917] border border-[#2E2A25] p-1.5 shadow-2xl z-50 space-y-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setProjectMenuOpen(false);
+                                      projectFolderInputRef.current?.click();
+                                    }}
+                                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-[#ECEAE6] hover:bg-[#262320] transition-colors text-left font-normal normal-case tracking-normal"
+                                  >
+                                    <Folder className="w-4 h-4 text-[#A8A199] shrink-0" />
+                                    <span>Open project</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setProjectMenuOpen(false);
+                                      setCloneError(null);
+                                      setCloneModalOpen(true);
+                                    }}
+                                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-[#ECEAE6] hover:bg-[#262320] transition-colors text-left font-normal normal-case tracking-normal"
+                                  >
+                                    <svg
+                                      className="w-4 h-4 text-[#A8A199] shrink-0"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.8"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    >
+                                      <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4" />
+                                      <path d="M9 18c-4.51 2-5-2-7-2" />
+                                    </svg>
+                                    <span>Clone from URL</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setProjectMenuOpen(false);
+                                      setProjectsExpanded(true);
+                                      setShowNewProjectInput(true);
+                                    }}
+                                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-[#ECEAE6] hover:bg-[#262320] transition-colors text-left font-normal normal-case tracking-normal"
+                                  >
+                                    <FolderPlus className="w-4 h-4 text-[#A8A199] shrink-0" />
+                                    <span>Create new project</span>
+                                  </button>
                                 </div>
                               )}
-
-                              <div
-                                className={`space-y-3 rounded-2xl ${
-                                  isUser
-                                    ? "max-w-[85%] sm:max-w-[75%] rounded-tr-sm bg-[#221F1C] border border-[#2F2B27] text-[#ECEAE6] px-4 py-3"
-                                    : msg.isError
-                                    ? "flex-1 min-w-0 w-full rounded-tl-sm bg-[#1F1515] border border-rose-500/40 text-rose-200 p-4 sm:p-5"
-                                    : "flex-1 min-w-0 w-full rounded-tl-sm bg-[#181614] border border-[#282420] text-[#ECEAE6] p-4 sm:p-5"
-                                }`}
-                              >
-                                {msg.attachments && msg.attachments.length > 0 ? (
-                                  <div className="flex flex-wrap gap-2">
-                                    {msg.attachments.map((att) => (
-                                      <div
-                                        key={att.id}
-                                        className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl bg-[#181614] border border-[#2E2A25] max-w-[230px]"
-                                      >
-                                        <div className="w-7 h-7 rounded-lg bg-[#2A2622] flex items-center justify-center shrink-0">
-                                          <FileText className="w-3.5 h-3.5 text-[#A8A199]" />
-                                        </div>
-                                        <div className="min-w-0">
-                                          <div className="text-xs font-medium text-[#ECEAE6] truncate">{att.name}</div>
-                                          <div className="text-[10px] font-mono uppercase text-[#78726B]">{att.extLabel}</div>
-                                        </div>
-                                      </div>
-                                    ))}
-                                  </div>
-                                ) : msg.attachment ? (
-                                  <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#13110F] border border-[#2E2A25] text-xs text-[#D8D3CC]">
-                                    <Paperclip className="w-3 h-3" />
-                                    <span className="font-mono text-[11px] truncate max-w-xs">{msg.attachment}</span>
-                                  </div>
-                                ) : null}
-
-                                {msg.isError && (
-                                  <div className="flex items-center gap-2 text-xs font-medium text-rose-400">
-                                    <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                                    <span>Execution Error</span>
-                                  </div>
-                                )}
-
-                                <div
-                                  className={`text-sm ${isLight ? "text-slate-800" : "text-[#ECEAE6]"} leading-relaxed font-normal ${
-                                    harpySettings.markdownStyle === "editorial" ? "font-serif" : ""
-                                  }`}
-                                >
-                                  {msg.isAgent && msg.agentRun ? (
-                                    <AgentTimeline
-                                      runData={msg.agentRun}
-                                      sessionId={currentSessionId}
-                                      onSelectFile={(filePath) => {
-                                        const match =
-                                          msg.agentRun?.filesChanged?.find((f) => f.path === filePath) ||
-                                          activeSessionFiles.find((f) => f.path === filePath);
-                                        if (match) setReviewingDiffFile(match);
-                                      }}
-                                      onReviewDiff={(file) => setReviewingDiffFile(file)}
-                                      onApprovePlan={() => {
-                                        setAgentExecutionMode("execute");
-                                        const msgIdx = currentSession.messages.findIndex((m) => m.id === msg.id);
-                                        const priorUserMsg =
-                                          msgIdx > 0
-                                            ? currentSession.messages
-                                                .slice(0, msgIdx)
-                                                .reverse()
-                                                .find((m) => m.sender === "user")
-                                            : undefined;
-                                        const approvedSpec: PlanSpecification = msg.agentRun?.planSpec || {
-                                          summary: msg.text || "",
-                                          steps: msg.agentRun?.plan || [],
-                                          filesToCreate: [],
-                                          filesToModify: [],
-                                          verificationSteps: [],
-                                          originalPrompt: priorUserMsg?.text || "",
-                                        };
-                                        handleSendMessage(
-                                          priorUserMsg?.text
-                                            ? `Plan approved by user. Execute the approved plan for: ${priorUserMsg.text}`
-                                            : "Plan approved by user. Execute all planned tasks now.",
-                                          true,
-                                          false,
-                                          approvedSpec
-                                        );
-                                      }}
-                                      onResolveApproval={async (approvalId, approved) => {
-                                        try {
-                                          await fetch("/api/agent", {
-                                            method: "POST",
-                                            headers: { "Content-Type": "application/json" },
-                                            body: JSON.stringify({
-                                              action: "approval",
-                                              sessionId: currentSessionId,
-                                              approvalId,
-                                              approved,
-                                            }),
-                                          });
-                                        } catch (e) {
-                                          console.error("Failed to submit approval:", e);
-                                        }
-                                      }}
-                                    />
-                                  ) : (
-                                    <MarkdownRenderer content={msg.text} />
-                                  )}
-                                </div>
-
-                                {!(msg.isAgent && msg.agentRun?.status === "running" && !msg.text?.trim() && !msg.agentRun?.finalMessage?.trim()) && (
-                                  <div className="flex items-center justify-between pt-1 text-[10px] text-[#78726B] font-mono">
-                                    <span>{msg.timestamp}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => copyToClipboard(msg.text || msg.agentRun?.finalMessage || "", msg.id)}
-                                      className="hover:text-[#ECEAE6] transition-colors flex items-center gap-1"
-                                    >
-                                      {copiedId === msg.id ? (
-                                        <>
-                                          <Check className="w-3 h-3 text-emerald-400" />
-                                          <span className="text-emerald-400">Copied</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Copy className="w-3 h-3" />
-                                          <span>Copy</span>
-                                        </>
-                                      )}
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            </motion.div>
-                          );
-                        })}
-
-                        {(() => {
-                          if (!isExecuting) return null;
-                          const lastMsg = currentSession.messages[currentSession.messages.length - 1];
-                          const hasRunningAgentCard = Boolean(
-                            lastMsg && lastMsg.isAgent && lastMsg.agentRun && lastMsg.agentRun.status === "running"
-                          );
-                          if (hasRunningAgentCard) return null;
-                          return (
-                            <div className="flex gap-3 items-start">
-                              <div className="w-7 h-7 rounded-full border border-[#2E2A25] flex items-center justify-center bg-[#1B1917] flex-shrink-0 mt-1 overflow-hidden p-1">
-                                <Image
-                                  src={cdn("/images/harpy-logo-light.png")}
-                                  alt="Harpy AI"
-                                  width={18}
-                                  height={18}
-                                  className="w-full h-full object-contain"
-                                />
-                              </div>
-                              <div className="bg-[#181614] border border-[#282420] rounded-2xl rounded-tl-sm px-4 py-3">
-                                <div className="flex items-center gap-2 text-xs font-medium text-[#A8A199]">
-                                  <Brain className="w-3.5 h-3.5 text-[#E06D44] animate-pulse" />
-                                  <span className="animate-pulse">Thinking...</span>
-                                </div>
-                              </div>
                             </div>
-                          );
-                        })()}
+                          </div>
+                        </div>
 
-                        <div ref={chatBottomRef} />
+                        {showNewProjectInput && (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              handleCreateProject();
+                            }}
+                            className="px-1.5 py-1 flex items-center gap-1"
+                          >
+                            <input
+                              type="text"
+                              autoFocus
+                              value={newProjectName}
+                              onChange={(e) => setNewProjectName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                  setShowNewProjectInput(false);
+                                  setNewProjectName("");
+                                }
+                              }}
+                              placeholder="Project name..."
+                              className="flex-1 min-w-0 px-2 py-1 rounded-md bg-[#13110F] border border-[#35302B] text-xs text-[#ECEAE6] placeholder-[#6A645D] focus:outline-none focus:border-[#575049]"
+                            />
+                            <button
+                              type="submit"
+                              disabled={!newProjectName.trim()}
+                              className="px-2 py-1 rounded-md bg-[#ECEAE6] text-[#141210] text-[11px] font-medium hover:bg-white disabled:opacity-40"
+                            >
+                              Add
+                            </button>
+                          </form>
+                        )}
+
+                        {filteredProjects.length === 0 ? (
+                          !showNewProjectInput && (
+                            <button
+                              type="button"
+                              onClick={() => setProjectMenuOpen(true)}
+                              className="w-full flex items-center gap-2 px-2 py-2 rounded-lg text-xs text-[#6A645D] hover:text-[#A8A199] hover:bg-[#1E1B18] transition-colors text-left"
+                            >
+                              <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                              <span>Create a project</span>
+                            </button>
+                          )
+                        ) : (
+                          projectsExpanded && (
+                            <div className="space-y-1">
+                              {filteredProjects.map((proj) => {
+                                const isProjActive = activeProjectId === proj.id;
+                                const isExpanded = expandedProjectIds[proj.id] !== false;
+                                const projSessions = filteredSidebarSessions.filter((s) => s.projectId === proj.id);
+
+                                return (
+                                  <div key={proj.id} className="space-y-0.5">
+                                    <div
+                                      onClick={() => {
+                                        selectProject(proj.id);
+                                        setExpandedProjectIds((prev) => ({
+                                          ...prev,
+                                          [proj.id]: true,
+                                        }));
+                                      }}
+                                      className={`group flex items-center justify-between px-1.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${isProjActive
+                                        ? "bg-[#221F1C] text-[#ECEAE6]"
+                                        : "text-[#D8D3CC] hover:bg-[#1E1B18]"
+                                        }`}
+                                    >
+                                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setExpandedProjectIds((prev) => ({
+                                              ...prev,
+                                              [proj.id]: !isExpanded,
+                                            }));
+                                          }}
+                                          className="p-0.5 rounded hover:bg-[#2E2A25] text-[#8E8880] hover:text-[#ECEAE6] shrink-0"
+                                          title={isExpanded ? "Collapse folder" : "Expand folder"}
+                                        >
+                                          {isExpanded ? (
+                                            <ChevronDown className="w-3.5 h-3.5" />
+                                          ) : (
+                                            <ChevronRight className="w-3.5 h-3.5" />
+                                          )}
+                                        </button>
+                                        {isExpanded ? (
+                                          <FolderOpen className="w-3.5 h-3.5 text-[#C8C2BA] shrink-0" />
+                                        ) : (
+                                          <Folder className="w-3.5 h-3.5 text-[#8E8880] shrink-0" />
+                                        )}
+                                        <span className="truncate font-medium">{proj.name}</span>
+                                        <span className="text-[10px] font-mono text-[#6A645D] shrink-0">
+                                          {projSessions.length}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            selectProject(proj.id);
+                                            handleCreateWorkspace({
+                                              projectId: proj.id,
+                                              openImmediately: true,
+                                            });
+                                          }}
+                                          className="p-1 rounded hover:bg-[#2E2A25] text-[#A8A199] hover:text-[#ECEAE6]"
+                                          title={`New session in ${proj.name}`}
+                                        >
+                                          <Plus className="w-3 h-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => handleDeleteProject(proj.id, e)}
+                                          className="p-1 rounded hover:bg-rose-500/10 text-rose-400/70 hover:text-rose-400"
+                                          title="Delete project"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {isExpanded && (
+                                      <div className="ml-3 pl-2.5 border-l border-[#2B2723] space-y-0.5 py-0.5">
+                                        {projSessions.length > 0 ? (
+                                          projSessions.map(renderSessionRow)
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              selectProject(proj.id);
+                                              handleCreateWorkspace({
+                                                projectId: proj.id,
+                                                openImmediately: true,
+                                              });
+                                            }}
+                                            className="w-full text-left px-2 py-1 text-[11px] text-[#6A645D] hover:text-[#A8A199] transition-colors"
+                                          >
+                                            + Add session to {proj.name}
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )
+                        )}
+
+                        {standaloneSidebarSessions.length > 0 && (
+                          <div className="pt-3 mt-2 border-t border-[#221F1C] space-y-1">
+                            <div className="px-1.5 text-[10px] font-semibold tracking-wider uppercase text-[#6A645D]">
+                              Unassigned Chats
+                            </div>
+                            <div className="space-y-0.5">{standaloneSidebarSessions.map(renderSessionRow)}</div>
+                          </div>
+                        )}
                       </div>
-                    </div>
-
-                    {/* Docked Bottom Composer */}
-                    <div className="px-4 sm:px-6 pb-4 pt-2 border-t border-[#211E1B] bg-[#13110F] shrink-0 z-20">
-                      {renderComposer(false)}
-                    </div>
-                  </>
-                )}
+                    </>
+                  );
+                })()}
               </div>
-            </div>
-          )}
-        </main>
-        </>
+            </aside>
+
+            {/* MAIN WORKSPACE STAGE */}
+            <main className="flex-1 flex flex-col min-w-0 h-full bg-[#13110F] relative overflow-hidden">
+              {activeView === "workspaces" ? (
+                <WorkspacesView
+                  workspaces={workspaceSummaries}
+                  activeWorkspaceId={currentSessionId}
+                  projectName={activeProject?.name || "Workspace"}
+                  branches={gitBranches}
+                  activeBranch={activeBranch}
+                  isLight={isLight}
+                  onSelectWorkspace={(id) => {
+                    setCurrentSessionId(id);
+                    const selected = sessions.find((s) => s.id === id);
+                    if (selected?.branch) setActiveBranch(selected.branch);
+                    if (selected?.worktreeMode) setWorktreeMode(selected.worktreeMode);
+                    navigateView("home");
+                  }}
+                  onCreateWorkspace={(opts) => handleCreateWorkspace(opts)}
+                  onDeleteWorkspace={(id) => deleteSession(id)}
+                />
+              ) : activeView === "plugins" ? (
+                <PluginsView
+                  isLight={isLight}
+                  onRunSkillPrompt={(prompt) => {
+                    setInputValue(prompt);
+                    navigateView("home");
+                  }}
+                />
+              ) : activeView === "git" ? (
+                <VersionControlView
+                  isLight={isLight}
+                  onBranchLoaded={(br, brList) => {
+                    setActiveBranch(br);
+                    setGitBranches(brList);
+                  }}
+                />
+              ) : (
+                /* HOME: Clean Full-Width Chat Canvas */
+                <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
+                  <div className="flex flex-col h-full min-h-0 overflow-hidden w-full">
+                    {!currentSession?.messages || currentSession.messages.length === 0 ? (
+                      /* Centered Clean Composer (Matches Screenshots 2 & 6) */
+                      <div className="flex-1 overflow-y-auto px-4 sm:px-6 flex flex-col items-center justify-center">
+                        <div className="w-full max-w-[660px] mx-auto space-y-5">
+                          {renderComposer(true)}
+
+                          {/* Minimal Quick Action Suggestions Below Composer */}
+                          <div className="px-2 pt-1 space-y-2">
+                            {QUICK_ACTIONS.map((item, idx) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => handleSendMessage(item.prompt)}
+                                className="flex items-center gap-2.5 text-[13px] text-[#8E8880] hover:text-[#ECEAE6] transition-colors text-left group"
+                              >
+                                <Lightbulb className="w-3.5 h-3.5 text-[#78726B] group-hover:text-[#ECEAE6] shrink-0" />
+                                <span>{item.title}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      /* Active Session Message Feed + Bottom Composer */
+                      <>
+                        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                          <div className="max-w-4xl mx-auto w-full space-y-5 pb-4">
+                            {currentSession.messages.map((msg) => {
+                              const isUser = msg.sender === "user";
+                              const isStaleEmptyAgent =
+                                !isUser &&
+                                msg.isAgent &&
+                                msg.agentRun &&
+                                msg.agentRun.status !== "running" &&
+                                !msg.text?.trim() &&
+                                !msg.agentRun.finalMessage?.trim() &&
+                                (msg.agentRun.plan?.length || 0) === 0 &&
+                                (msg.agentRun.events?.length || 0) === 0 &&
+                                (msg.agentRun.filesChanged?.length || 0) === 0;
+                              if (isStaleEmptyAgent) return null;
+                              return (
+                                <motion.div
+                                  key={msg.id}
+                                  initial={{ opacity: 0, y: 6 }}
+                                  animate={{ opacity: 1, y: 0 }}
+                                  transition={{ duration: 0.2 }}
+                                  className={`flex gap-3 ${isUser ? "justify-end" : "justify-start w-full"}`}
+                                >
+                                  {!isUser && (
+                                    <div className="w-7 h-7 rounded-full border border-[#2E2A25] flex items-center justify-center bg-[#1B1917] flex-shrink-0 mt-1 overflow-hidden p-1">
+                                      <Image
+                                        src={cdn("/images/harpy-logo-light.png")}
+                                        alt="Harpy AI"
+                                        width={18}
+                                        height={18}
+                                        className="w-full h-full object-contain"
+                                      />
+                                    </div>
+                                  )}
+
+                                  <div
+                                    className={`space-y-3 rounded-2xl ${isUser
+                                      ? "max-w-[85%] sm:max-w-[75%] rounded-tr-sm bg-[#221F1C] border border-[#2F2B27] text-[#ECEAE6] px-4 py-3"
+                                      : msg.isError
+                                        ? "flex-1 min-w-0 w-full rounded-tl-sm bg-[#1F1515] border border-rose-500/40 text-rose-200 p-4 sm:p-5"
+                                        : "flex-1 min-w-0 w-full rounded-tl-sm bg-[#181614] border border-[#282420] text-[#ECEAE6] p-4 sm:p-5"
+                                      }`}
+                                  >
+                                    {msg.attachments && msg.attachments.length > 0 ? (
+                                      <div className="flex flex-wrap gap-2">
+                                        {msg.attachments.map((att) => (
+                                          <div
+                                            key={att.id}
+                                            className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl bg-[#181614] border border-[#2E2A25] max-w-[230px]"
+                                          >
+                                            <div className="w-7 h-7 rounded-lg bg-[#2A2622] flex items-center justify-center shrink-0">
+                                              <FileText className="w-3.5 h-3.5 text-[#A8A199]" />
+                                            </div>
+                                            <div className="min-w-0">
+                                              <div className="text-xs font-medium text-[#ECEAE6] truncate">{att.name}</div>
+                                              <div className="text-[10px] font-mono uppercase text-[#78726B]">{att.extLabel}</div>
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    ) : msg.attachment ? (
+                                      <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#13110F] border border-[#2E2A25] text-xs text-[#D8D3CC]">
+                                        <Paperclip className="w-3 h-3" />
+                                        <span className="font-mono text-[11px] truncate max-w-xs">{msg.attachment}</span>
+                                      </div>
+                                    ) : null}
+
+                                    {msg.isError && (
+                                      <div className="flex items-center gap-2 text-xs font-medium text-rose-400">
+                                        <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                                        <span>Execution Error</span>
+                                      </div>
+                                    )}
+
+                                    <div
+                                      className={`text-sm ${isLight ? "text-slate-800" : "text-[#ECEAE6]"} leading-relaxed font-normal ${harpySettings.markdownStyle === "editorial" ? "font-serif" : ""
+                                        }`}
+                                    >
+                                      {msg.isAgent && msg.agentRun ? (
+                                        <AgentTimeline
+                                          runData={msg.agentRun}
+                                          sessionId={currentSessionId}
+                                          onSelectFile={(filePath) => {
+                                            const match =
+                                              msg.agentRun?.filesChanged?.find((f) => f.path === filePath) ||
+                                              activeSessionFiles.find((f) => f.path === filePath);
+                                            if (match) setReviewingDiffFile(match);
+                                          }}
+                                          onReviewDiff={(file) => setReviewingDiffFile(file)}
+                                          onApprovePlan={() => {
+                                            setAgentExecutionMode("execute");
+                                            const msgIdx = currentSession.messages.findIndex((m) => m.id === msg.id);
+                                            const priorUserMsg =
+                                              msgIdx > 0
+                                                ? currentSession.messages
+                                                  .slice(0, msgIdx)
+                                                  .reverse()
+                                                  .find((m) => m.sender === "user")
+                                                : undefined;
+                                            const approvedSpec: PlanSpecification = msg.agentRun?.planSpec || {
+                                              summary: msg.text || "",
+                                              steps: msg.agentRun?.plan || [],
+                                              filesToCreate: [],
+                                              filesToModify: [],
+                                              verificationSteps: [],
+                                              originalPrompt: priorUserMsg?.text || "",
+                                            };
+                                            handleSendMessage(
+                                              priorUserMsg?.text
+                                                ? `Plan approved by user. Execute the approved plan for: ${priorUserMsg.text}`
+                                                : "Plan approved by user. Execute all planned tasks now.",
+                                              true,
+                                              false,
+                                              approvedSpec
+                                            );
+                                          }}
+                                          onResolveApproval={async (approvalId, approved) => {
+                                            try {
+                                              await fetch("/api/agent", {
+                                                method: "POST",
+                                                headers: { "Content-Type": "application/json" },
+                                                body: JSON.stringify({
+                                                  action: "approval",
+                                                  sessionId: currentSessionId,
+                                                  approvalId,
+                                                  approved,
+                                                }),
+                                              });
+                                            } catch (e) {
+                                              console.error("Failed to submit approval:", e);
+                                            }
+                                          }}
+                                        />
+                                      ) : (
+                                        <MarkdownRenderer content={msg.text} />
+                                      )}
+                                    </div>
+
+                                    {!(msg.isAgent && msg.agentRun?.status === "running" && !msg.text?.trim() && !msg.agentRun?.finalMessage?.trim()) && (
+                                      <div className="flex items-center justify-between pt-1 text-[10px] text-[#78726B] font-mono">
+                                        <span>{msg.timestamp}</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => copyToClipboard(msg.text || msg.agentRun?.finalMessage || "", msg.id)}
+                                          className="hover:text-[#ECEAE6] transition-colors flex items-center gap-1"
+                                        >
+                                          {copiedId === msg.id ? (
+                                            <>
+                                              <Check className="w-3 h-3 text-emerald-400" />
+                                              <span className="text-emerald-400">Copied</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Copy className="w-3 h-3" />
+                                              <span>Copy</span>
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </motion.div>
+                              );
+                            })}
+
+                            {(() => {
+                              if (!isExecuting) return null;
+                              const lastMsg = currentSession.messages[currentSession.messages.length - 1];
+                              const hasRunningAgentCard = Boolean(
+                                lastMsg && lastMsg.isAgent && lastMsg.agentRun && lastMsg.agentRun.status === "running"
+                              );
+                              if (hasRunningAgentCard) return null;
+                              return (
+                                <div className="flex gap-3 items-start">
+                                  <div className="w-7 h-7 rounded-full border border-[#2E2A25] flex items-center justify-center bg-[#1B1917] flex-shrink-0 mt-1 overflow-hidden p-1">
+                                    <Image
+                                      src={cdn("/images/harpy-logo-light.png")}
+                                      alt="Harpy AI"
+                                      width={18}
+                                      height={18}
+                                      className="w-full h-full object-contain"
+                                    />
+                                  </div>
+                                  <div className="bg-[#181614] border border-[#282420] rounded-2xl rounded-tl-sm px-4 py-3">
+                                    <div className="flex items-center gap-2 text-xs font-medium text-[#A8A199]">
+                                      <Brain className="w-3.5 h-3.5 text-[#E06D44] animate-pulse" />
+                                      <span className="animate-pulse">Thinking...</span>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })()}
+
+                            <div ref={chatBottomRef} />
+                          </div>
+                        </div>
+
+                        {/* Docked Bottom Composer */}
+                        <div className="px-4 sm:px-6 pb-4 pt-2 border-t border-[#211E1B] bg-[#13110F] shrink-0 z-20">
+                          {renderComposer(false)}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+            </main>
+          </>
         )}
       </div>
 
@@ -3507,14 +4050,14 @@ export default function DashboardPage() {
                           file.action === 'created'
                             ? m.agentRun.filesChanged.filter((f) => f.path !== file.path)
                             : m.agentRun.filesChanged.filter(
-                                (f) =>
-                                  !(
-                                    f.path === file.path &&
-                                    f.action === 'edited' &&
-                                    f.newContent === file.newContent &&
-                                    f.oldContent === file.oldContent
-                                  )
-                              ),
+                              (f) =>
+                                !(
+                                  f.path === file.path &&
+                                  f.action === 'edited' &&
+                                  f.newContent === file.newContent &&
+                                  f.oldContent === file.oldContent
+                                )
+                            ),
                       },
                     };
                   }),
@@ -3560,6 +4103,72 @@ export default function DashboardPage() {
           );
         }}
       />
+
+      {/* Clone Repository from URL Modal */}
+      {cloneModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          onClick={() => setCloneModalOpen(false)}
+        >
+          <form
+            onSubmit={handleCloneProjectFromUrl}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-[#181614] border border-[#2E2A25] p-5 space-y-4 shadow-2xl font-sans"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#ECEAE6]">
+                <GitBranch className="w-4 h-4 text-[#A8A199]" />
+                <span>Clone repository from URL</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloneModalOpen(false)}
+                className="p-1 rounded-md text-[#78726B] hover:text-[#ECEAE6]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-[#8E8880]">Git repository URL</label>
+              <input
+                type="text"
+                autoFocus
+                value={cloneUrlInput}
+                onChange={(e) => {
+                  setCloneUrlInput(e.target.value);
+                  setCloneError(null);
+                }}
+                placeholder="https://github.com/username/repository.git"
+                className="w-full px-3 py-2 rounded-lg bg-[#13110F] border border-[#2E2A25] text-xs font-mono text-[#ECEAE6] placeholder-[#6A645D] focus:outline-none focus:border-[#4A443E]"
+              />
+              {cloneError && (
+                <p className="text-xs text-rose-400 flex items-center gap-1.5 pt-1">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{cloneError}</span>
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#25221E]">
+              <button
+                type="button"
+                onClick={() => setCloneModalOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-xs text-[#9E978F] hover:text-[#ECEAE6]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isCloningProject || !cloneUrlInput.trim()}
+                className="px-4 py-1.5 rounded-lg bg-[#ECEAE6] text-[#141210] text-xs font-semibold hover:bg-white disabled:opacity-40"
+              >
+                {isCloningProject ? "Cloning..." : "Clone project"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Floating Share Toast */}
       <AnimatePresence>
