@@ -283,13 +283,17 @@ export class AgentLoop {
       ? [model?.startsWith('claude') ? model : 'claude-3-7-sonnet-20250219', 'claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022'].filter(Boolean)
       : isOpenAI
         ? [model?.startsWith('gpt-') ? model : 'gpt-4o', 'gpt-4o-mini'].filter(Boolean)
-        : [
-            model,
-            'openai/gpt-oss-120b',
-            'llama-3.3-70b-versatile',
-            'qwen/qwen3.8-27b',
-            'llama-3.1-8b-instant',
-          ].filter(Boolean);
+        : Array.from(
+            new Set(
+              [
+                model && !model.includes('allam') ? model : 'openai/gpt-oss-120b',
+                'openai/gpt-oss-120b',
+                'llama-3.3-70b-versatile',
+                'qwen/qwen3.8-27b',
+                'llama-3.1-8b-instant',
+              ].filter(Boolean)
+            )
+          );
 
     const existingFileSummary =
       runner.baselineFiles.size > 0
@@ -442,7 +446,7 @@ AUTONOMOUS WORKFLOW:
       let lastInferenceError = '';
       for (const testModel of candidateModels) {
         const reqTimeout = new AbortController();
-        const timer = setTimeout(() => reqTimeout.abort(), 30000);
+        const timer = setTimeout(() => reqTimeout.abort(), 18000);
         const onParentAbort = () => reqTimeout.abort();
         abortController.signal.addEventListener('abort', onParentAbort, { once: true });
 

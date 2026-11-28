@@ -209,11 +209,13 @@ export default function AgentTimeline({
           </div>
         )}
         {events.map((ev, idx) => {
-          // Live Thinking Indicator before thinking_end arrives
+          // Live Thinking Indicator before thinking_end arrives (only while actually running!)
           if (ev.type === 'thinking_start') {
-            const hasEnded = events
-              .slice(idx + 1)
-              .some((next) => next.type === 'thinking_end' || next.type === 'error');
+            const hasEnded =
+              runData.status !== 'running' ||
+              events
+                .slice(idx + 1)
+                .some((next) => next.type === 'thinking_end' || next.type === 'error');
             if (hasEnded) return null;
             return (
               <div key={`think-start-${idx}`} className="flex items-center gap-2 py-0.5 text-xs text-[#A8A199]">
@@ -557,8 +559,14 @@ export default function AgentTimeline({
       )}
 
       {/* ────────────────────────────────────────────────────────── */}
-      {/* 4. FINAL ASSISTANT SUMMARY MESSAGE */}
+      {/* 4. FINAL ASSISTANT SUMMARY OR ERROR MESSAGE */}
       {/* ────────────────────────────────────────────────────────── */}
+      {runData.status === 'failed' && runData.error && !events.some((ev) => ev.type === 'error') && (
+        <div className="flex items-center gap-2 p-2.5 rounded-lg bg-rose-950/25 border border-rose-800/40 text-rose-300 font-mono text-[11px]">
+          <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+          <span>{runData.error}</span>
+        </div>
+      )}
       {runData.finalMessage && (
         <div className="pt-2 text-sm text-[#ECEAE6] leading-relaxed font-normal">
           <MarkdownRenderer content={runData.finalMessage} />

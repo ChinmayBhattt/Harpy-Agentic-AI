@@ -124,13 +124,15 @@ export async function POST(req: Request) {
       : [];
 
     const lastUserMessage = [...formattedMessages].reverse().find((m) => m.role === "user")?.content || "";
+    const hasAttachedDocument = lastUserMessage.includes("--- Attached Document:");
+    const cleanSearchQuery = lastUserMessage.split("--- Attached Document:")[0]?.trim() || "";
 
     // ──────────────────────────────────────────────────────────
-    // TAVILY REAL-TIME LIVE WEB SEARCH
+    // TAVILY REAL-TIME LIVE WEB SEARCH (skip raw document text)
     // ──────────────────────────────────────────────────────────
     let webContext: string | null = null;
-    if (lastUserMessage && lastUserMessage.trim().length > 2) {
-      webContext = await fetchTavilyWebSearch(lastUserMessage);
+    if (!hasAttachedDocument && cleanSearchQuery.length > 2) {
+      webContext = await fetchTavilyWebSearch(cleanSearchQuery.slice(0, 400));
     }
 
     const effectiveSystemPrompt = webContext
@@ -138,24 +140,35 @@ export async function POST(req: Request) {
       : HARPY_SYSTEM_PROMPT;
 
     // ──────────────────────────────────────────────────────────
-    // 1. GROQ INFERENCE (With Auto-Fallback)
+    // 1. GROQ INFERENCE (With Auto-Fallback & Context Safeguard)
     // ──────────────────────────────────────────────────────────
     if (chosenProvider === "groq") {
       const candidateModels = [
         initialModel,
         "openai/gpt-oss-120b",
+        "llama-3.3-70b-versatile",
         "qwen/qwen3.8-27b",
         "openai/gpt-oss-20b",
-        "allam-2-7b",
         "llama-3.1-8b-instant",
-        "mixtral-8x7b-32768",
-        "gemma2-9b-it",
+        "allam-2-7b",
       ].filter(Boolean);
       const uniqueModels = Array.from(new Set(candidateModels));
 
       let lastError = "";
 
-      for (const currentModel of uniqueModels) {
+      for (let idx = 0; idx < uniqueModels.length; idx++) {
+        const currentModel = uniqueModels[idx];
+        const isCompactModel = currentModel.includes("allam") || currentModel.includes("gemma");
+        const safeMessages = isCompactModel
+          ? formattedMessages.map((m) => ({
+              ...m,
+              content:
+                typeof m.content === "string" && m.content.length > 14000
+                  ? `${m.content.slice(0, 14000)}\n\n... [Document trimmed to fit ${currentModel} context limit]`
+                  : m.content,
+            }))
+          : formattedMessages;
+
         const groqRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
           method: "POST",
           headers: {
@@ -166,11 +179,12 @@ export async function POST(req: Request) {
             model: currentModel,
             messages: [
               { role: "system", content: effectiveSystemPrompt },
-              ...formattedMessages,
+              ...safeMessages,
             ],
             temperature: 0.7,
             max_tokens: 2048,
           }),
+          signal: AbortSignal.timeout(35000),
         });
 
         if (groqRes.ok) {
@@ -188,8 +202,8 @@ export async function POST(req: Request) {
         const errDetail = errJson?.error?.message || groqRes.statusText || "Groq API error";
         lastError = `Groq Error (${groqRes.status}): ${errDetail}`;
 
-        // If it's an auth error (401), don't retry other models
-        if (groqRes.status === 401 || !errDetail.includes("model")) {
+        // Only stop immediately on auth errors (401/403); otherwise try fallback high-context models
+        if (groqRes.status === 401 || groqRes.status === 403) {
           return NextResponse.json({ error: lastError }, { status: groqRes.status });
         }
       }

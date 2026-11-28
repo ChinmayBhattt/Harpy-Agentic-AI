@@ -61,6 +61,7 @@ import {
   ChevronsRight,
   GitFork,
   Brain,
+  FileText,
 } from "lucide-react";
 import MarkdownRenderer from "@/components/MarkdownRenderer";
 import AgentTimeline from "@/components/agent/AgentTimeline";
@@ -77,12 +78,23 @@ import SettingsView, {
 } from "@/components/dashboard/SettingsView";
 import { AgentRunData, FileChangeRecord, AgentEvent, PlanSpecification } from "@/lib/agent/events";
 
+interface AttachedDocItem {
+  id: string;
+  name: string;
+  extLabel: string;
+  extractedText?: string;
+  charCount?: number;
+  parsing?: boolean;
+  error?: string;
+}
+
 interface Message {
   id: string;
   sender: "user" | "harpy";
   text: string;
   timestamp: string;
   attachment?: string;
+  attachments?: AttachedDocItem[];
   isError?: boolean;
   isAgent?: boolean;
   agentRun?: AgentRunData;
@@ -364,7 +376,8 @@ export default function DashboardPage() {
       localStorage.setItem("harpy_theme", eff);
     } catch {}
   };
-  const [attachedFile, setAttachedFile] = useState<string | null>(null);
+  const [attachedFiles, setAttachedFiles] = useState<AttachedDocItem[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Autonomous Code Agent Mode State (default enabled)
@@ -850,7 +863,7 @@ export default function DashboardPage() {
     setCurrentSessionId(newWs.id);
     setActiveBranch(branch);
     setWorktreeMode(mode);
-    setAttachedFile(null);
+    setAttachedFiles([]);
     setInputValue("");
     setActiveComposerMenu(null);
 
@@ -880,7 +893,7 @@ export default function DashboardPage() {
 
     const newId = `session-${Date.now()}`;
     setCurrentSessionId(newId);
-    setAttachedFile(null);
+    setAttachedFiles([]);
     setInputValue("");
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
@@ -902,7 +915,31 @@ export default function DashboardPage() {
     }
 
     const textToSend = customPrompt || inputValue.trim();
-    if (!textToSend && !attachedFile) return;
+    const pendingAttachments = attachedFiles.map((f) => ({ ...f }));
+    if (!textToSend && pendingAttachments.length === 0) return;
+
+    const formatAttachmentsForAI = (items?: AttachedDocItem[]) => {
+      if (!items || items.length === 0) return "";
+      return items
+        .map((f) => {
+          const body =
+            f.extractedText?.trim() ||
+            (f.error ? `[Unable to parse ${f.name}: ${f.error}]` : `[Attached file: ${f.name}]`);
+          return `--- Attached Document: ${f.name} (${f.extLabel}) ---\n${body}\n--- End of ${f.name} ---`;
+        })
+        .join("\n\n");
+    };
+
+    const currentAttachmentBlock = formatAttachmentsForAI(pendingAttachments);
+    const enrichedUserPrompt = currentAttachmentBlock
+      ? `${textToSend || `Please read and analyze the attached document(s).`}\n\n${currentAttachmentBlock}`
+      : textToSend;
+
+    const displayUserText =
+      textToSend ||
+      (pendingAttachments.length === 1
+        ? `Analyze attached ${pendingAttachments[0].extLabel}: ${pendingAttachments[0].name}`
+        : `Analyze ${pendingAttachments.length} attached files`);
 
     setActiveView("home");
     setIsModelMenuOpen(false);
@@ -912,9 +949,9 @@ export default function DashboardPage() {
     const userMsg: Message = {
       id: `usr-${Date.now()}`,
       sender: "user",
-      text: textToSend,
+      text: displayUserText,
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      attachment: attachedFile || undefined,
+      attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
     };
 
     const updatedMessages = [...(currentSession?.messages || []), userMsg];
@@ -924,7 +961,7 @@ export default function DashboardPage() {
     const newTitle = isFirst
       ? (currentSession as ChatSession)?.isWorkspace
         ? currentSession.title
-        : textToSend.slice(0, 36) + (textToSend.length > 36 ? "..." : "")
+        : displayUserText.slice(0, 36) + (displayUserText.length > 36 ? "..." : "")
       : currentSession.title;
 
     setSessions((prev) => {
@@ -954,7 +991,7 @@ export default function DashboardPage() {
     });
 
     setInputValue("");
-    setAttachedFile(null);
+    setAttachedFiles([]);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
       textareaRef.current.style.overflowY = "hidden";
@@ -965,17 +1002,32 @@ export default function DashboardPage() {
     // ──────────────────────────────────────────────────────────
     // AUTONOMOUS AGENT MODE EXECUTION (STREAMING SSE)
     // ──────────────────────────────────────────────────────────
-    const isCodingTask =
-      /^(build|create|code|implement|fix|make|refactor|generate|setup|develop|add\s+feature|now\s+build|write|update)/i.test(
-        textToSend.trim()
+    const trimmedLower = (textToSend || '').trim().toLowerCase();
+    const isExplicitAgentContinuation = /^(now\s+build|build\s+it|continue|proceed|go\s+ahead|execute|plan\s+approved|approve|start\s+building)/i.test(
+      trimmedLower
+    );
+    const isCodingOrWorkspaceTask =
+      /\b(build|create|code|implement|fix|make|refactor|generate|setup|set\s+up|develop|write|update|edit|modify|delete|remove|run|install|deploy|index\.html|style\.css)\b/i.test(
+        trimmedLower
       ) ||
-      textToSend.toLowerCase().includes('next.js') ||
-      textToSend.toLowerCase().includes('react') ||
-      textToSend.toLowerCase().includes('app') ||
-      textToSend.toLowerCase().includes('website') ||
-      textToSend.toLowerCase().includes('component');
+      trimmedLower.includes('next.js') ||
+      trimmedLower.includes('react') ||
+      trimmedLower.includes('website') ||
+      trimmedLower.includes('component') ||
+      trimmedLower.includes('workspace') ||
+      isExplicitAgentContinuation;
+    const isPureQuestion =
+      !isCodingOrWorkspaceTask &&
+      ((!textToSend.trim() && pendingAttachments.length > 0) ||
+        /^(what|why|how|when|where|who|can\s+you|could\s+you|please\s+(explain|summarize|read|tell)|explain|describe|summarize|list|show\s+me|tell\s+me|hi|hello|hey)\b/i.test(
+          trimmedLower
+        ) ||
+        pendingAttachments.length > 0);
 
-    const isRunningAsAgent = forceAgentMode !== undefined ? forceAgentMode : (agentMode || isCodingTask);
+    const isRunningAsAgent =
+      forceAgentMode !== undefined
+        ? forceAgentMode
+        : effectivePlanMode || (agentMode && (isCodingOrWorkspaceTask || !isPureQuestion));
     if (isRunningAsAgent) {
       if (!agentMode) setAgentMode(true);
       const agentMsgId = `harpy-agent-${Date.now()}`;
@@ -1029,20 +1081,23 @@ export default function DashboardPage() {
         }
         const existingWorkspaceFiles = Array.from(sessionFileMap.values());
 
-        // Extract conversation history for multi-turn session persistence
+        // Extract conversation history for multi-turn session persistence (including attached docs)
         const chatHistory = (currentSession?.messages || [])
-          .filter((m) => m.text && m.text.trim())
+          .filter((m) => (m.text && m.text.trim()) || (m.attachments && m.attachments.length > 0))
           .slice(-10)
-          .map((m) => ({
-            role: m.sender === 'user' ? ('user' as const) : ('assistant' as const),
-            content: m.text,
-          }));
+          .map((m) => {
+            const docBlock = formatAttachmentsForAI(m.attachments);
+            return {
+              role: m.sender === 'user' ? ('user' as const) : ('assistant' as const),
+              content: docBlock ? `${m.text}\n\n${docBlock}` : m.text,
+            };
+          });
 
         const res = await fetch('/api/agent', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            prompt: textToSend,
+            prompt: enrichedUserPrompt,
             sessionId: currentSessionId,
             userId: authUser?.id || 'anonymous',
             model: chosenModel,
@@ -1148,6 +1203,7 @@ export default function DashboardPage() {
               } else if (event.type === 'error') {
                 currentRun.status = 'failed';
                 currentRun.error = event.message;
+                currentRun.events = [...currentRun.events, event];
               }
 
               // Update sessions state live
@@ -1158,7 +1214,12 @@ export default function DashboardPage() {
                     ...s,
                     messages: s.messages.map((m) =>
                       m.id === agentMsgId
-                        ? { ...m, text: currentRun.finalMessage || '', agentRun: { ...currentRun } }
+                        ? {
+                            ...m,
+                            isError: currentRun.status === 'failed',
+                            text: currentRun.finalMessage || (currentRun.status === 'failed' ? currentRun.error || '' : ''),
+                            agentRun: { ...currentRun },
+                          }
                         : m
                     ),
                   };
@@ -1170,6 +1231,53 @@ export default function DashboardPage() {
               console.warn('Agent event parse error:', parseErr);
             }
           }
+        }
+
+        // Flush any trailing SSE buffer line or finalize interrupted stream cleanly
+        if (buffer.trim().startsWith('data:')) {
+          try {
+            const event: AgentEvent = JSON.parse(buffer.trim().replace(/^data:\s*/, ''));
+            if (event.type === 'done') {
+              currentRun.status = effectivePlanMode ? 'plan_ready' : 'completed';
+              currentRun.filesChanged = effectivePlanMode ? [] : event.filesChanged;
+              if (!currentRun.finalMessage) currentRun.finalMessage = event.summary;
+            } else if (event.type === 'error') {
+              currentRun.status = 'failed';
+              currentRun.error = event.message;
+              currentRun.events = [...currentRun.events, event];
+            } else if (event.type === 'message_delta') {
+              currentRun.finalMessage = (currentRun.finalMessage || '') + event.delta;
+            }
+          } catch {}
+        }
+
+        if (currentRun.status === 'running') {
+          if (currentRun.finalMessage?.trim()) {
+            currentRun.status = 'completed';
+          } else {
+            currentRun.status = 'failed';
+            currentRun.error = 'Request closed before finishing. Please try again or switch model (e.g. GPT-OSS 120B).';
+          }
+          setSessions((prev) => {
+            const next = prev.map((s) => {
+              if (s.id !== currentSessionId) return s;
+              return {
+                ...s,
+                messages: s.messages.map((m) =>
+                  m.id === agentMsgId
+                    ? {
+                        ...m,
+                        isError: currentRun.status === 'failed',
+                        text: currentRun.finalMessage || currentRun.error || '',
+                        agentRun: { ...currentRun },
+                      }
+                    : m
+                ),
+              };
+            });
+            persistSessions(next);
+            return next;
+          });
         }
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Agent stream failed';
@@ -1205,11 +1313,14 @@ export default function DashboardPage() {
       const chosenModel = selectedModelId || engine.defaultModelId;
 
       const apiMessages = [
-        ...currentSession.messages.map((m) => ({
-          role: m.sender === "user" ? "user" : "assistant",
-          content: m.text,
-        })),
-        { role: "user", content: textToSend },
+        ...currentSession.messages.map((m) => {
+          const docBlock = formatAttachmentsForAI(m.attachments);
+          return {
+            role: m.sender === "user" ? "user" : "assistant",
+            content: docBlock ? `${m.text}\n\n${docBlock}` : m.text,
+          };
+        }),
+        { role: "user", content: enrichedUserPrompt },
       ];
 
       const res = await fetch("/api/chat", {
@@ -1287,11 +1398,77 @@ export default function DashboardPage() {
     }
   };
 
+  const processUploadedFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const initialItems: AttachedDocItem[] = files.map((file, idx) => {
+      const ext = (file.name.split(".").pop() || "FILE").toUpperCase();
+      return {
+        id: `att-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        name: file.name,
+        extLabel: ext,
+        parsing: true,
+      };
+    });
+
+    setAttachedFiles((prev) => [...prev, ...initialItems]);
+
+    await Promise.all(
+      files.map(async (file, idx) => {
+        const itemId = initialItems[idx].id;
+        try {
+          const formData = new FormData();
+          formData.append("file", file);
+          const res = await fetch("/api/parse-file", {
+            method: "POST",
+            body: formData,
+          });
+          const data = await res.json();
+          if (res.ok && data?.success) {
+            setAttachedFiles((prev) =>
+              prev.map((att) =>
+                att.id === itemId
+                  ? {
+                      ...att,
+                      extLabel: data.extLabel || att.extLabel,
+                      extractedText: data.extractedText || "",
+                      charCount: data.charCount || 0,
+                      parsing: false,
+                    }
+                  : att
+              )
+            );
+          } else {
+            throw new Error(data?.error || "Failed to read file");
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : "Read failed";
+          setAttachedFiles((prev) =>
+            prev.map((att) =>
+              att.id === itemId
+                ? {
+                    ...att,
+                    parsing: false,
+                    error: msg,
+                  }
+                : att
+            )
+          );
+        }
+      })
+    );
+  };
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setAttachedFile(file.name);
+    if (e.target.files && e.target.files.length > 0) {
+      void processUploadedFiles(e.target.files);
+      e.target.value = "";
     }
+  };
+
+  const removeAttachedFile = (id: string) => {
+    setAttachedFiles((prev) => prev.filter((att) => att.id !== id));
   };
 
   const stopRecording = () => {
@@ -1712,24 +1889,6 @@ export default function DashboardPage() {
 
   const renderComposer = (isCentered = false) => (
     <div className={`${isCentered ? "max-w-[660px]" : "max-w-4xl"} mx-auto w-full space-y-2.5`}>
-      {/* Attachment preview */}
-      {attachedFile && (
-        <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#1B1917] border border-[#2C2824] text-xs text-[#D8D3CC]">
-          <div className="flex items-center gap-2 truncate">
-            <Paperclip className="w-3.5 h-3.5 text-[#8E8880]" />
-            <span className="font-mono truncate">{attachedFile}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setAttachedFile(null)}
-            className="text-[#8E8880] hover:text-rose-400 p-0.5"
-            title="Remove attachment"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* Voice Recording Bar */}
       {isRecording && (
         <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-red-950/40 border border-red-500/40">
@@ -1991,19 +2150,87 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Main Pill Composer (Screenshot 6) */}
+      {/* Main Pill Composer (Screenshot 1 & 6) */}
       <div
-        className={`relative flex items-center gap-2 px-2.5 py-2 transition-all duration-150 ${
-          inputValue.includes("\n") ? "rounded-2xl" : "rounded-full"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDraggingFiles(true);
+        }}
+        onDragLeave={() => setIsDraggingFiles(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDraggingFiles(false);
+          if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+            void processUploadedFiles(e.dataTransfer.files);
+          }
+        }}
+        className={`relative flex flex-col transition-all duration-150 ${
+          inputValue.includes("\n") || attachedFiles.length > 0 ? "rounded-2xl" : "rounded-full"
+        } ${
+          isDraggingFiles
+            ? "ring-2 ring-[#ECEAE6]/40 border-[#575049]"
+            : ""
         } ${
           isLight
             ? "bg-white border border-slate-300 shadow-sm focus-within:border-slate-400"
             : "bg-[#1D1B18] border border-[#2E2A25] focus-within:border-[#46403A] shadow-lg"
         }`}
       >
+        {/* Attached Document Cards Inside Composer Top */}
+        {attachedFiles.length > 0 && (
+          <div className="flex flex-wrap gap-2 px-3 pt-3 pb-1">
+            {attachedFiles.map((file) => (
+              <div
+                key={file.id}
+                className={`relative flex items-center gap-3 pl-2.5 pr-7 py-2 rounded-xl border max-w-[235px] ${
+                  isLight
+                    ? "bg-slate-100 border-slate-200 text-slate-900"
+                    : "bg-[#24211E] border-[#322D28] text-[#ECEAE6]"
+                }`}
+              >
+                <div
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
+                    isLight
+                      ? "bg-white border-slate-200 text-slate-600"
+                      : "bg-[#2E2A26] border-[#3A3530] text-[#A8A199]"
+                  }`}
+                >
+                  <FileText className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-medium truncate">{file.name}</div>
+                  <div
+                    className={`text-[11px] font-mono uppercase ${
+                      file.error
+                        ? "text-rose-400"
+                        : isLight
+                          ? "text-slate-500"
+                          : "text-[#78726B]"
+                    }`}
+                  >
+                    {file.parsing ? "Reading..." : file.error ? "Error" : file.extLabel}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeAttachedFile(file.id)}
+                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#ECEAE6] text-[#141210] hover:bg-white flex items-center justify-center shadow-md transition-transform hover:scale-105"
+                  title="Remove attachment"
+                  aria-label={`Remove ${file.name}`}
+                >
+                  <X className="w-3 h-3 stroke-[2.5]" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="flex items-center gap-2 px-2.5 py-2">
         <input
           ref={fileInputRef}
           type="file"
+          multiple
+          accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.csv,.json,.ts,.tsx,.js,.jsx,.py,.html,.css,.xml,.yaml,.yml,.sql,.log,image/*"
           onChange={handleFileUpload}
           className="hidden"
           id="harpy-file-upload"
@@ -2016,7 +2243,7 @@ export default function DashboardPage() {
               ? "bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900"
               : "bg-[#2A2622] text-[#A8A199] hover:bg-[#342F2A] hover:text-[#ECEAE6]"
           }`}
-          title="Attach file (+)"
+          title="Attach PDF or document (+)"
           aria-label="Upload Attachments"
         >
           <Plus className="w-4 h-4 stroke-[2]" />
@@ -2071,9 +2298,9 @@ export default function DashboardPage() {
           <button
             type="button"
             onClick={() => handleSendMessage()}
-            disabled={!inputValue.trim() && !attachedFile}
+            disabled={(!inputValue.trim() && attachedFiles.length === 0) || attachedFiles.some((f) => f.parsing)}
             className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-              inputValue.trim() || attachedFile
+              (inputValue.trim() || attachedFiles.length > 0) && !attachedFiles.some((f) => f.parsing)
                 ? isLight
                   ? "bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
                   : "bg-[#ECEAE6] text-[#141210] hover:bg-white cursor-pointer"
@@ -2081,7 +2308,7 @@ export default function DashboardPage() {
                   ? "bg-slate-100 text-slate-300 cursor-not-allowed"
                   : "bg-[#2A2622] text-[#666059] cursor-not-allowed"
             }`}
-            title="Send (Enter)"
+            title={attachedFiles.some((f) => f.parsing) ? "Reading attached file..." : "Send (Enter)"}
             aria-label="Send message"
           >
             <ArrowUp className="w-4 h-4 stroke-[2.2]" />
@@ -2113,6 +2340,7 @@ export default function DashboardPage() {
             <Radio className="w-3.5 h-3.5" />
           </button>
         )}
+        </div>
       </div>
 
       {/* Bottom Mode & Model Selector Row Below Pill (Screenshot 6) */}
@@ -2265,29 +2493,25 @@ export default function DashboardPage() {
     >
       {/* Top Window Navigation Chrome (Matches Screenshots 2-5) */}
       <header className="h-9 px-3 border-b border-[#25221E] bg-[#181614] flex items-center justify-between shrink-0 z-30">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={navigateBack}
-            disabled={viewHistoryIdx <= 0}
-            className="p-1 rounded-md text-[#8E8880] hover:text-[#ECEAE6] hover:bg-[#24211E] disabled:opacity-30 disabled:pointer-events-none transition-colors"
-            title="Back"
+        <div className="flex items-center gap-1.5">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium text-[#D8D3CC] hover:text-[#ECEAE6] hover:bg-[#24211E] transition-colors"
+            title="Go to Main Home Screen"
           >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={navigateForward}
-            disabled={viewHistoryIdx >= viewHistory.length - 1}
-            className="p-1 rounded-md text-[#8E8880] hover:text-[#ECEAE6] hover:bg-[#24211E] disabled:opacity-30 disabled:pointer-events-none transition-colors"
-            title="Forward"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
+            <Image
+              src={cdn("/images/harpy-logo-light.png")}
+              alt="Harpy AI"
+              width={14}
+              height={14}
+              className="w-3.5 h-3.5 object-contain shrink-0"
+            />
+            <span>Harpy AI</span>
+          </Link>
           <button
             type="button"
             onClick={() => setSidebarOpen(!sidebarOpen)}
-            className="p-1 rounded-md text-[#8E8880] hover:text-[#ECEAE6] hover:bg-[#24211E] transition-colors ml-1"
+            className="p-1 rounded-md text-[#8E8880] hover:text-[#ECEAE6] hover:bg-[#24211E] transition-colors"
             title="Toggle Sidebar (⌘B)"
           >
             {sidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
@@ -2705,10 +2929,6 @@ export default function DashboardPage() {
 
               return (
                 <>
-                  {standaloneSidebarSessions.length > 0 && (
-                    <div className="space-y-0.5">{standaloneSidebarSessions.map(renderSessionRow)}</div>
-                  )}
-
                   {/* PROJECTS Tree */}
                   <div className="space-y-1">
                     <div className="flex items-center justify-between px-1.5 py-1 text-[10px] font-semibold tracking-wider uppercase text-[#78726B]">
@@ -2852,6 +3072,10 @@ export default function DashboardPage() {
                         </div>
                       )
                     )}
+
+                    {standaloneSidebarSessions.length > 0 && (
+                      <div className="space-y-0.5 pt-1">{standaloneSidebarSessions.map(renderSessionRow)}</div>
+                    )}
                   </div>
                 </>
               );
@@ -2968,12 +3192,29 @@ export default function DashboardPage() {
                                     : "flex-1 min-w-0 w-full rounded-tl-sm bg-[#181614] border border-[#282420] text-[#ECEAE6] p-4 sm:p-5"
                                 }`}
                               >
-                                {msg.attachment && (
+                                {msg.attachments && msg.attachments.length > 0 ? (
+                                  <div className="flex flex-wrap gap-2">
+                                    {msg.attachments.map((att) => (
+                                      <div
+                                        key={att.id}
+                                        className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl bg-[#181614] border border-[#2E2A25] max-w-[230px]"
+                                      >
+                                        <div className="w-7 h-7 rounded-lg bg-[#2A2622] flex items-center justify-center shrink-0">
+                                          <FileText className="w-3.5 h-3.5 text-[#A8A199]" />
+                                        </div>
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-medium text-[#ECEAE6] truncate">{att.name}</div>
+                                          <div className="text-[10px] font-mono uppercase text-[#78726B]">{att.extLabel}</div>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : msg.attachment ? (
                                   <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#13110F] border border-[#2E2A25] text-xs text-[#D8D3CC]">
                                     <Paperclip className="w-3 h-3" />
                                     <span className="font-mono text-[11px] truncate max-w-xs">{msg.attachment}</span>
                                   </div>
-                                )}
+                                ) : null}
 
                                 {msg.isError && (
                                   <div className="flex items-center gap-2 text-xs font-medium text-rose-400">
